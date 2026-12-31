@@ -22,4 +22,4 @@ cc -D_GNU_SOURCE -D_DNS_SD_LIBDISPATCH=0 $stub_flags \
 # ("password"), then the discovery and telemetry roles.
 test "$(printf password | "$work/service" --print-nt-hash-from-stdin)" = 8846F7EAEE8FB117AD06BDD830B7586C
 "$work/service" discovery --help 2>/dev/null
-"$work/service" telemetry --version
+"$work/service" telemetry --print-metrics >/dev/null

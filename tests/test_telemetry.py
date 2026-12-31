@@ -1,13 +1,8 @@
 from __future__ import annotations
 
-import json
-import os
 import tempfile
 import threading
-import time
 import unittest
-import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -33,267 +28,42 @@ from timecapsulesmb.device.errors import DeviceError
 from timecapsulesmb.device.probe import ProbeResult, ProbedDeviceState, SshAccessStatus
 from timecapsulesmb.discovery.bonjour import BonjourResolvedService
 from timecapsulesmb.services.runtime import ManagedTargetState
-from timecapsulesmb import telemetry as telemetry_module
-from timecapsulesmb.telemetry import MAX_SEND_ATTEMPTS, TelemetryClient, TelemetryContext
+from timecapsulesmb.telemetry import TelemetryClient
 from timecapsulesmb.telemetry.debug import render_debug_mapping
-from timecapsulesmb.transport import http as http_transport
-from timecapsulesmb.transport.http import HttpError
 from timecapsulesmb.transport.ssh import SshConnection, SshError
+
+
+class RecordingTelemetryClient(TelemetryClient):
+    """Hands each event the commands build to the methods the tests watch."""
+
+    def emit(self, event: str, *, synchronous: bool = False, **fields: object) -> None:
+        payload = {"event": event, **{key: value for key, value in fields.items() if value is not None}}
+        (self._send_payload if synchronous else self._dispatch_payload_async)(payload)
+
+    def _send_payload(self, payload: dict[str, object]) -> None:
+        return
+
+    def _dispatch_payload_async(self, payload: dict[str, object]) -> None:
+        return
 
 
 def telemetry_client_from_values(
     values: dict[str, str] | None = None,
     **kwargs: object,
 ) -> TelemetryClient:
-    return TelemetryClient.from_config(AppConfig.from_values(values or {}), **kwargs)
-
-
-# conftest blocks telemetry's POST in every test; HeldStartedServer lets the
-# client reach it, and only it.
-_REAL_HTTP_POST_JSON = http_transport.http_post_json
-
-
-class HeldStartedServer:
-    """A local telemetry endpoint that holds each started event until released."""
-
-    def __init__(self) -> None:
-        self.events: list[dict[str, object]] = []
-        self.started_arrived = threading.Event()
-        self.held_started = 0
-        self.release_started = threading.Event()
-        self.finished_arrived = threading.Event()
-        server = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if event.get("phase") == "started":
-                    server.held_started += 1
-                    server.started_arrived.set()
-                    server.release_started.wait(30)
-                server.events.append(event)
-                if event.get("phase") == "finished":
-                    server.finished_arrived.set()
-                self.send_response(202)
-                self.end_headers()
-
-            def log_message(self, *_args: object) -> None:
-                return
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-
-    def __enter__(self) -> "HeldStartedServer":
-        self.thread.start()
-        self.post_patch = mock.patch("timecapsulesmb.telemetry.http_post_json", self._loopback_post)
-        self.post_patch.start()
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.release_started.set()
-        self.server.shutdown()
-        self.server.server_close()
-        self.post_patch.stop()
-
-    def _loopback_post(self, url: str, body: bytes, **kwargs: object) -> int:
-        port = self.server.server_address[1]
-        assert urllib.parse.urlsplit(url).netloc == f"127.0.0.1:{port}", url
-        return _REAL_HTTP_POST_JSON(url, body, **kwargs)
-
-    def client(self) -> TelemetryClient:
-        context = TelemetryContext(
-            install_id="test-install",
-            cli_version="1",
-            release_tag="v1",
-            samba_version="4",
-            host_os="test",
-            host_os_version="1",
-        )
-        url = f"http://127.0.0.1:{self.server.server_address[1]}/v1/events"
-        return TelemetryClient(endpoint=url, token="secret-token", context=context, enabled=True)
+    return RecordingTelemetryClient.from_config(AppConfig.from_values(values or {}), **kwargs)
 
 
 class TelemetryTests(unittest.TestCase):
-    def test_emit_builds_schema_v5_payload_without_stale_config_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bootstrap_path = Path(tmp) / ".bootstrap"
-            bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values(
-                    {
-                        "TC_CONFIGURE_ID": "config-id",
-                        "TC_MDNS_DEVICE_MODEL": "TimeCapsule8,119",
-                        "TC_AIRPORT_SYAP": "119",
-                    },
-                    bootstrap_path=bootstrap_path,
-                )
-                with mock.patch.object(client, "_dispatch_payload_async") as dispatch_mock:
-                    client.emit("deploy_started")
-        payload = dispatch_mock.call_args.args[0]
-        self.assertEqual(payload["schema_version"], 5)
-        self.assertEqual(payload["event"], "deploy_started")
-        self.assertEqual(payload["operation"], "deploy")
-        self.assertEqual(payload["phase"], "started")
-        self.assertEqual(payload["install_id"], "test-install")
-        self.assertEqual(payload["configure_id"], "config-id")
-        self.assertNotIn("device_model", payload)
-        self.assertNotIn("device_syap", payload)
-        # Retired: NBNS is always on, so clients no longer report it.
-        self.assertNotIn("nbns_enabled", payload)
-        self.assertEqual(payload["host_os"], "macOS" if sys.platform == "darwin" else payload["host_os"])
-        self.assertNotIn("command_id", payload)
-
-    def test_emit_reports_the_crypto_policy_state_only_where_it_refuses_sha1(self) -> None:
-        for state in ("override", "refused", None):
-            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
-                bootstrap_path = Path(tmp) / ".bootstrap"
-                bootstrap_path.write_text("INSTALL_ID=test-install\n")
-                with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False), \
-                     mock.patch("timecapsulesmb.telemetry.sha1_signature_policy", return_value=state) as policy:
-                    client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                    with mock.patch.object(client, "_dispatch_payload_async") as dispatch_mock:
-                        client.emit("configure_started")
-                policy.assert_called_once_with(os.environ)
-                payload = dispatch_mock.call_args.args[0]
-                if state is None:
-                    self.assertNotIn("ssh_openssl_sha1", payload)
-                else:
-                    self.assertEqual(payload["ssh_openssl_sha1"], state)
-
-    def test_flash_events_exclude_config_device_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bootstrap_path = Path(tmp) / ".bootstrap"
-            bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values(
-                    {
-                        "TC_MDNS_DEVICE_MODEL": "TimeCapsule8,119",
-                        "TC_AIRPORT_SYAP": "119",
-                    },
-                    bootstrap_path=bootstrap_path,
-                )
-                with mock.patch.object(client, "_dispatch_payload_async") as dispatch_mock:
-                    client.emit("flash_started")
-        payload = dispatch_mock.call_args.args[0]
-        self.assertNotIn("device_model", payload)
-        self.assertNotIn("device_syap", payload)
-
-    def test_emit_is_disabled_when_bootstrap_has_telemetry_false(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bootstrap_path = Path(tmp) / ".bootstrap"
-            bootstrap_path.write_text("INSTALL_ID=test-install\nTELEMETRY=false\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async") as dispatch_mock:
-                    client.emit("doctor_started")
-        dispatch_mock.assert_not_called()
-
-    def test_send_payload_retries_once_on_transport_failure(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bootstrap_path = Path(tmp) / ".bootstrap"
-            bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch(
-                    "timecapsulesmb.telemetry.http_post_json", side_effect=[HttpError("boom"), 202],
-                ) as post_mock:
-                    client._send_payload({"event": "doctor_started"})
-        self.assertEqual(post_mock.call_count, MAX_SEND_ATTEMPTS)
-
-    def test_send_payload_retries_a_server_error_but_not_a_client_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bootstrap_path = Path(tmp) / ".bootstrap"
-            bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                for statuses, sends in (([503, 202], MAX_SEND_ATTEMPTS), ([400], 1), ([202], 1)):
-                    with self.subTest(statuses=statuses):
-                        with mock.patch("timecapsulesmb.telemetry.http_post_json", side_effect=statuses) as post_mock:
-                            client._send_payload({"event": "doctor_started"})
-                        self.assertEqual(post_mock.call_count, sends)
-                        self.assertEqual(
-                            post_mock.call_args.kwargs["headers"], {"Authorization": "Bearer secret-token"}
-                        )
-
-    def test_emit_does_not_raise_when_transport_has_unexpected_failure(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bootstrap_path = Path(tmp) / ".bootstrap"
-            bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch(
-                    "timecapsulesmb.telemetry.http_post_json", side_effect=RuntimeError("unexpected transport failure"),
-                ) as post_mock:
-                    client.emit("deploy_finished", synchronous=True, result="failure", error="deploy failed")
-        self.assertEqual(post_mock.call_count, 1)
-
-    def test_emit_stringifies_non_json_native_fields(self) -> None:
-        class NonJsonValue:
-            def __str__(self) -> str:
-                return "non-json-value"
-
-        with tempfile.TemporaryDirectory() as tmp:
-            bootstrap_path = Path(tmp) / ".bootstrap"
-            bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch("timecapsulesmb.telemetry.http_post_json", return_value=202) as post_mock:
-                    client.emit("deploy_finished", synchronous=True, result="failure", error=NonJsonValue())
-        self.assertIn(b"non-json-value", post_mock.call_args.args[1])
-
-    def test_synchronous_emit_waits_for_a_background_send_still_in_flight(self) -> None:
-        # The process exits after the synchronous finished event; a started
-        # event still being sent then was cut off mid-request.
-        with HeldStartedServer() as server:
-            client = server.client()
-            client.emit("deploy_started", operation_id="op")
-            self.assertTrue(server.started_arrived.wait(10))
-            finisher = threading.Thread(
-                target=client.emit, args=("deploy_finished",), kwargs={"synchronous": True, "operation_id": "op"},
-            )
-            finisher.start()
-            self.assertFalse(server.finished_arrived.wait(0.3))
-            self.assertTrue(finisher.is_alive())
-            server.release_started.set()
-            finisher.join(10)
-            self.assertFalse(finisher.is_alive())
-            self.assertEqual([event["phase"] for event in server.events], ["started", "finished"])
-
-    def test_synchronous_emit_without_background_sends_does_not_wait(self) -> None:
-        with HeldStartedServer() as server:
-            client = server.client()
-            client.emit("doctor_finished", synchronous=True)
-            self.assertEqual([event["phase"] for event in server.events], ["finished"])
-
-    def test_synchronous_emit_sends_after_one_shared_limit_when_earlier_sends_are_stuck(self) -> None:
-        with HeldStartedServer() as server:
-            client = server.client()
-            for _ in range(3):
-                client.emit("deploy_started")
-            deadline = time.monotonic() + 10
-            while server.held_started < 3 and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertEqual(server.held_started, 3)
-            with mock.patch.object(telemetry_module, "PENDING_SEND_WAIT_SECONDS", 1.0):
-                started = time.monotonic()
-                client.emit("deploy_finished", synchronous=True)
-                waited = time.monotonic() - started
-            # One limit for all three, not one each: three would take 3 s.
-            self.assertGreaterEqual(waited, 1.0)
-            self.assertLess(waited, 3.0)
-            self.assertEqual([event["phase"] for event in server.events], ["finished"])
-
     def test_command_context_reuses_command_id_for_started_and_finished_events(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async") as dispatch_mock:
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        command = CommandContext(client, "deploy", "deploy_started", "deploy_finished")
-                        command.finish(result="success")
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async") as dispatch_mock:
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    command = CommandContext(client, "deploy", "deploy_started", "deploy_finished")
+                    command.finish(result="success")
         started_payload = dispatch_mock.call_args.args[0]
         finished_payload = send_mock.call_args.args[0]
         self.assertIn("command_id", started_payload)
@@ -608,13 +378,12 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(KeyboardInterrupt):
-                            with CommandContext(client, "doctor", "doctor_started", "doctor_finished"):
-                                raise KeyboardInterrupt
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(KeyboardInterrupt):
+                        with CommandContext(client, "doctor", "doctor_started", "doctor_finished"):
+                            raise KeyboardInterrupt
         finished_payload = send_mock.call_args.args[0]
         self.assertEqual(finished_payload["event"], "doctor_finished")
         self.assertEqual(finished_payload["result"], "cancelled")
@@ -626,26 +395,25 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values(
-                    {
-                        "TC_HOST": "root@192.168.1.118",
-                        "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
-                        "TC_MDNS_DEVICE_MODEL": "TimeCapsule",
-                        "TC_AIRPORT_SYAP": "119",
-                    },
-                    bootstrap_path=bootstrap_path,
-                )
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit):
-                            with CommandContext(client, "deploy", "deploy_started", "deploy_finished", values={
-                                "TC_HOST": "root@192.168.1.118",
-                                "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
-                                "TC_MDNS_DEVICE_MODEL": "TimeCapsule",
-                                "TC_AIRPORT_SYAP": "119",
-                            }):
-                                raise SystemExit("Connecting to the device failed, SSH error: bind [127.0.0.1]:108: Permission denied")
+            client = telemetry_client_from_values(
+                {
+                    "TC_HOST": "root@192.168.1.118",
+                    "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
+                    "TC_MDNS_DEVICE_MODEL": "TimeCapsule",
+                    "TC_AIRPORT_SYAP": "119",
+                },
+                bootstrap_path=bootstrap_path,
+            )
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit):
+                        with CommandContext(client, "deploy", "deploy_started", "deploy_finished", values={
+                            "TC_HOST": "root@192.168.1.118",
+                            "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
+                            "TC_MDNS_DEVICE_MODEL": "TimeCapsule",
+                            "TC_AIRPORT_SYAP": "119",
+                        }):
+                            raise SystemExit("Connecting to the device failed, SSH error: bind [127.0.0.1]:108: Permission denied")
         finished_payload = send_mock.call_args.args[0]
         self.assertEqual(finished_payload["result"], "failure")
         self.assertIn("Connecting to the device failed, SSH error: bind [127.0.0.1]:108: Permission denied", finished_payload["error"])
@@ -656,22 +424,21 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values(
-                    {
-                        "TC_HOST": "root@192.168.1.118",
-                        "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
-                    },
-                    bootstrap_path=bootstrap_path,
-                )
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit) as raised:
-                            with CommandContext(client, "deploy", "deploy_started", "deploy_finished", values={
-                                "TC_HOST": "root@192.168.1.118",
-                                "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
-                            }):
-                                raise SshError("Connecting to the device failed, SSH error: timeout")
+            client = telemetry_client_from_values(
+                {
+                    "TC_HOST": "root@192.168.1.118",
+                    "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
+                },
+                bootstrap_path=bootstrap_path,
+            )
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit) as raised:
+                        with CommandContext(client, "deploy", "deploy_started", "deploy_finished", values={
+                            "TC_HOST": "root@192.168.1.118",
+                            "TC_SSH_OPTS": "-L 108:127.0.0.1:108",
+                        }):
+                            raise SshError("Connecting to the device failed, SSH error: timeout")
         # A failure without a code of its own gets remote_error's steps, as in the app.
         self.assertEqual(
             str(raised.exception),
@@ -693,13 +460,12 @@ class TelemetryTests(unittest.TestCase):
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
             env_path = Path(tmp) / ".env"
             config = AppConfig.from_values({"TC_HOST": ""}, path=env_path, exists=True, file_values={})
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit) as raised:
-                            with CommandContext(client, "deploy", "deploy_started", "deploy_finished", config=config):
-                                config.require("TC_HOST")
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit) as raised:
+                        with CommandContext(client, "deploy", "deploy_started", "deploy_finished", config=config):
+                            config.require("TC_HOST")
         self.assertEqual(str(raised.exception), f"Missing required setting in {env_path}: TC_HOST")
         self.assertIsInstance(raised.exception.__cause__, ConfigError)
         finished_payload = send_mock.call_args.args[0]
@@ -713,22 +479,21 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values(
-                    {
-                        "TC_HOST": "root@192.168.1.118",
-                        "TC_NET_IFACE": "bridge0",
-                    },
-                    bootstrap_path=bootstrap_path,
-                )
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit) as raised:
-                            with CommandContext(client, "doctor", "doctor_started", "doctor_finished", values={
-                                "TC_HOST": "root@192.168.1.118",
-                                "TC_NET_IFACE": "bridge0",
-                            }):
-                                raise DeviceError("could not determine IPv4 for interface bridge0")
+            client = telemetry_client_from_values(
+                {
+                    "TC_HOST": "root@192.168.1.118",
+                    "TC_NET_IFACE": "bridge0",
+                },
+                bootstrap_path=bootstrap_path,
+            )
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit) as raised:
+                        with CommandContext(client, "doctor", "doctor_started", "doctor_finished", values={
+                            "TC_HOST": "root@192.168.1.118",
+                            "TC_NET_IFACE": "bridge0",
+                        }):
+                            raise DeviceError("could not determine IPv4 for interface bridge0")
         self.assertEqual(
             str(raised.exception),
             "could not determine IPv4 for interface bridge0"
@@ -748,13 +513,12 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        command = CommandContext(client, "deploy", "deploy_started", "deploy_finished")
-                        command.fail()
-                        command.finish(result=command.result)
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    command = CommandContext(client, "deploy", "deploy_started", "deploy_finished")
+                    command.fail()
+                    command.finish(result=command.result)
         finished_payload = send_mock.call_args.args[0]
         self.assertEqual(finished_payload["result"], "failure")
         self.assertEqual(finished_payload["error"], "deploy failed without additional details.")
@@ -763,13 +527,12 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit):
-                            with CommandContext(client, "configure", "configure_started", "configure_finished"):
-                                raise SystemExit(1)
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit):
+                        with CommandContext(client, "configure", "configure_started", "configure_finished"):
+                            raise SystemExit(1)
         finished_payload = send_mock.call_args.args[0]
         self.assertIn("SystemExit: 1", finished_payload["error"])
         self.assertNotEqual(finished_payload["error"], "1")
@@ -778,13 +541,12 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(RuntimeError):
-                            with CommandContext(client, "deploy", "deploy_started", "deploy_finished"):
-                                raise RuntimeError("upload failed")
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(RuntimeError):
+                        with CommandContext(client, "deploy", "deploy_started", "deploy_finished"):
+                            raise RuntimeError("upload failed")
         finished_payload = send_mock.call_args.args[0]
         self.assertEqual(finished_payload["result"], "failure")
         self.assertIn("RuntimeError: upload failed", finished_payload["error"])
@@ -795,14 +557,13 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with mock.patch("timecapsulesmb.services.context.render_operation_debug_lines", side_effect=RuntimeError("debug boom")):
-                            with self.assertRaises(RuntimeError) as raised:
-                                with CommandContext(client, "deploy", "deploy_started", "deploy_finished"):
-                                    raise RuntimeError("upload failed")
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with mock.patch("timecapsulesmb.services.context.render_operation_debug_lines", side_effect=RuntimeError("debug boom")):
+                        with self.assertRaises(RuntimeError) as raised:
+                            with CommandContext(client, "deploy", "deploy_started", "deploy_finished"):
+                                raise RuntimeError("upload failed")
         self.assertEqual(str(raised.exception), "upload failed")
         finished_payload = send_mock.call_args.args[0]
         self.assertEqual(finished_payload["event"], "deploy_finished")
@@ -813,25 +574,24 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit):
-                            with CommandContext(
-                                client,
-                                "configure",
-                                "configure_started",
-                                "configure_finished",
-                                values={
-                                    "TC_HOST": "root@192.168.1.217",
-                                    "TC_PASSWORD": "secret-password",
-                                    "TC_SSH_OPTS": "-o ConnectTimeout=9",
-                                    "TC_INTERNAL_SHARE_USE_DISK_ROOT": "true",
-                                },
-                            ) as command:
-                                command.set_stage("ssh_probe")
-                                raise SystemExit("SSH authentication failed.")
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit):
+                        with CommandContext(
+                            client,
+                            "configure",
+                            "configure_started",
+                            "configure_finished",
+                            values={
+                                "TC_HOST": "root@192.168.1.217",
+                                "TC_PASSWORD": "secret-password",
+                                "TC_SSH_OPTS": "-o ConnectTimeout=9",
+                                "TC_INTERNAL_SHARE_USE_DISK_ROOT": "true",
+                            },
+                        ) as command:
+                            command.set_stage("ssh_probe")
+                            raise SystemExit("SSH authentication failed.")
         finished_payload = send_mock.call_args.args[0]
         self.assertIn("stage=ssh_probe", finished_payload["error"])
         self.assertIn("TC_HOST=root@192.168.1.217", finished_payload["error"])
@@ -844,23 +604,22 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit):
-                            with CommandContext(client, "configure", "configure_started", "configure_finished") as command:
-                                command.add_debug_fields(
-                                    selected_bonjour_record=BonjourResolvedService(
-                                        name="AirPort Time Capsule",
-                                        hostname="AirPort-Time-Capsule.local",
-                                        service_type="_airport._tcp.local.",
-                                        ipv4=["192.168.1.72"],
-                                        ipv6=["fe80::1"],
-                                        properties={"syAP": "119"},
-                                    )
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit):
+                        with CommandContext(client, "configure", "configure_started", "configure_finished") as command:
+                            command.add_debug_fields(
+                                selected_bonjour_record=BonjourResolvedService(
+                                    name="AirPort Time Capsule",
+                                    hostname="AirPort-Time-Capsule.local",
+                                    service_type="_airport._tcp.local.",
+                                    ipv4=["192.168.1.72"],
+                                    ipv6=["fe80::1"],
+                                    properties={"syAP": "119"},
                                 )
-                                raise SystemExit("configure failed")
+                            )
+                            raise SystemExit("configure failed")
         finished_payload = send_mock.call_args.args[0]
         self.assertIn("selected_bonjour_record={", finished_payload["error"])
         self.assertIn("service_type:_airport._tcp.local.", finished_payload["error"])
@@ -872,46 +631,45 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bootstrap_path = Path(tmp) / ".bootstrap"
             bootstrap_path.write_text("INSTALL_ID=test-install\n")
-            with mock.patch.dict(os.environ, {"TCAPSULE_TELEMETRY_TOKEN": "secret-token"}, clear=False):
-                client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
-                with mock.patch.object(client, "_dispatch_payload_async"):
-                    with mock.patch.object(client, "_send_payload") as send_mock:
-                        with self.assertRaises(SystemExit):
-                            with CommandContext(
-                                client,
-                                "deploy",
-                                "deploy_started",
-                                "deploy_finished",
-                                values={
-                                    "TC_HOST": "root@192.168.1.217",
-                                    "TC_SSH_OPTS": "-o ConnectTimeout=9",
-                                    "TC_NET_IFACE": "bridge0",
-                                    "TC_MDNS_DEVICE_MODEL": "TimeCapsule8,119",
-                                    "TC_AIRPORT_SYAP": "119",
-                                },
-                            ) as command:
-                                command.probe_state = ProbedDeviceState(
-                                    probe_result=ProbeResult(
-                                        ssh_status=SshAccessStatus.OPEN_AUTHENTICATED,
-                                        error=None,
-                                        os_name="NetBSD",
-                                        os_release="6.0",
-                                        arch="earmv4",
-                                        elf_endianness="little",
-                                    ),
-                                    compatibility=DeviceCompatibility(
-                                        os_name="NetBSD",
-                                        os_release="6.0",
-                                        arch="earmv4",
-                                        elf_endianness="little",
-                                        payload_family="netbsd6_samba4",
-                                        device_generation="gen5",
-                                        supported=True,
-                                        reason_code="supported_netbsd6",
-                                    ),
-                                )
-                                command.update_fields(device_family="netbsd6_samba4", device_os_version="NetBSD 6.0 (earmv4)")
-                                raise SystemExit("Connecting to the device failed, SSH error: timeout")
+            client = telemetry_client_from_values({}, bootstrap_path=bootstrap_path)
+            with mock.patch.object(client, "_dispatch_payload_async"):
+                with mock.patch.object(client, "_send_payload") as send_mock:
+                    with self.assertRaises(SystemExit):
+                        with CommandContext(
+                            client,
+                            "deploy",
+                            "deploy_started",
+                            "deploy_finished",
+                            values={
+                                "TC_HOST": "root@192.168.1.217",
+                                "TC_SSH_OPTS": "-o ConnectTimeout=9",
+                                "TC_NET_IFACE": "bridge0",
+                                "TC_MDNS_DEVICE_MODEL": "TimeCapsule8,119",
+                                "TC_AIRPORT_SYAP": "119",
+                            },
+                        ) as command:
+                            command.probe_state = ProbedDeviceState(
+                                probe_result=ProbeResult(
+                                    ssh_status=SshAccessStatus.OPEN_AUTHENTICATED,
+                                    error=None,
+                                    os_name="NetBSD",
+                                    os_release="6.0",
+                                    arch="earmv4",
+                                    elf_endianness="little",
+                                ),
+                                compatibility=DeviceCompatibility(
+                                    os_name="NetBSD",
+                                    os_release="6.0",
+                                    arch="earmv4",
+                                    elf_endianness="little",
+                                    payload_family="netbsd6_samba4",
+                                    device_generation="gen5",
+                                    supported=True,
+                                    reason_code="supported_netbsd6",
+                                ),
+                            )
+                            command.update_fields(device_family="netbsd6_samba4", device_os_version="NetBSD 6.0 (earmv4)")
+                            raise SystemExit("Connecting to the device failed, SSH error: timeout")
         finished_payload = send_mock.call_args.args[0]
         self.assertIn("probe_ssh_port_reachable=true", finished_payload["error"])
         self.assertIn("probe_ssh_authenticated=true", finished_payload["error"])

@@ -27,7 +27,6 @@ from timecapsulesmb.device.probe import (
 )
 from timecapsulesmb.device.storage import MaStVolume, PayloadCopies
 from timecapsulesmb.transport.ssh import SshConnection
-from timecapsulesmb.services.version_check import VersionCheckResult
 from timecapsulesmb.device.storage import VolumeSpace
 
 
@@ -323,12 +322,6 @@ class CliTestCase(unittest.TestCase):
         # No test may reach a real device's ACP. Every reboot goes to this
         # simulated device, which reboots normally unless a test reconfigures it.
         self.device = self._exit_stack.enter_context(FakeAcpDevice().patched())
-        self._version_check = self._exit_stack.enter_context(
-            mock.patch(
-                "timecapsulesmb.cli.main.check_client_version",
-                return_value=VersionCheckResult(should_block=False),
-            )
-        )
         self._exit_stack.enter_context(
             mock.patch(
                 "timecapsulesmb.services.deploy.migrate_xattr_tdb_to_hfs",

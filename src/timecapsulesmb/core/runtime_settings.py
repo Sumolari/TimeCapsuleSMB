@@ -18,6 +18,7 @@ from timecapsulesmb.core.config import (
     device_ata_idle_seconds,
     effective_smb_security,
     parse_bool,
+    validate_otlp_endpoint,
     vfs_aio_fork_enabled_in,
 )
 
@@ -72,6 +73,8 @@ class ManagedSettings:
     ata_idle_seconds: str | int | None = None
     # Never in the .env: deploy's flag or the app's profile. None is off.
     rsync_enabled: bool | None = None
+    # The OTLP collector's base URL. Empty is no telemetry.
+    otlp_endpoint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,14 @@ def ata_idle_seconds_value(config: AppConfig, override: str | int | None) -> str
     return value
 
 
+def effective_otlp_endpoint(config: AppConfig, override: str | None) -> str:
+    value = (config.get("TC_OTLP_ENDPOINT", DEFAULTS["TC_OTLP_ENDPOINT"]) if override is None else override).strip()
+    error = validate_otlp_endpoint(value, "The OTLP endpoint")
+    if error:
+        raise ValueError(error)
+    return value
+
+
 def effective_internal_root(config: AppConfig, override: bool | None) -> bool:
     """Whether the internal disk's share is the whole disk, not ShareRoot."""
     if override is not None:
@@ -195,6 +206,7 @@ def managed_flash_values(config: AppConfig, settings: ManagedSettings = ManagedS
         "RSYNC_ENABLED": 1 if settings.rsync_enabled else 0,
         "SMBD_DEBUG_LOGGING": 1 if debug_logging else 0,
         "MDNS_DEBUG_LOGGING": 1 if debug_logging else 0,
+        "OTLP_ENDPOINT": effective_otlp_endpoint(config, settings.otlp_endpoint),
     }
 
 

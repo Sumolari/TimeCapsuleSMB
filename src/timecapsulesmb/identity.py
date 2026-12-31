@@ -11,7 +11,6 @@ from timecapsulesmb.core.paths import resolve_app_paths
 @dataclass(frozen=True)
 class InstallIdentity:
     install_id: str | None
-    telemetry_enabled: bool
 
 
 def default_bootstrap_path() -> Path:
@@ -36,20 +35,12 @@ def parse_bootstrap_values(path: Path | None = None) -> dict[str, str]:
 
 def load_install_identity(path: Path | None = None) -> InstallIdentity:
     values = parse_bootstrap_values(path)
-    telemetry_raw = values.get("TELEMETRY", "").strip().lower()
-    telemetry_enabled = telemetry_raw != "false"
-    return InstallIdentity(
-        install_id=values.get("INSTALL_ID") or None,
-        telemetry_enabled=telemetry_enabled,
-    )
+    return InstallIdentity(install_id=values.get("INSTALL_ID") or None)
 
 
-def render_bootstrap_text(install_id: str, *, telemetry_enabled: bool = True) -> str:
-    lines = [f"INSTALL_ID={install_id}"]
-    if not telemetry_enabled:
-        lines.append("TELEMETRY=false")
-    lines.append("")
-    return "\n".join(lines)
+def render_bootstrap_text(install_id: str) -> str:
+    # The upstream tool reads the same file, and sends telemetry unless told not to.
+    return f"INSTALL_ID={install_id}\nTELEMETRY=false\n"
 
 
 def ensure_install_id(path: Path | None = None) -> str:
@@ -59,13 +50,5 @@ def ensure_install_id(path: Path | None = None) -> str:
         return identity.install_id
     install_id = str(uuid.uuid4())
     resolved_path.parent.mkdir(parents=True, exist_ok=True)
-    resolved_path.write_text(render_bootstrap_text(install_id, telemetry_enabled=identity.telemetry_enabled))
+    resolved_path.write_text(render_bootstrap_text(install_id))
     return install_id
-
-
-def set_telemetry_enabled(enabled: bool, path: Path | None = None) -> InstallIdentity:
-    resolved_path = path or default_bootstrap_path()
-    install_id = ensure_install_id(resolved_path)
-    resolved_path.parent.mkdir(parents=True, exist_ok=True)
-    resolved_path.write_text(render_bootstrap_text(install_id, telemetry_enabled=enabled))
-    return load_install_identity(resolved_path)

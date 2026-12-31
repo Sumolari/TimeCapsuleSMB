@@ -22,7 +22,7 @@
 #include "lifecycle.h"
 #include "stuck.h"
 #include "service.h"
-#include "../telemetry/entropy.h"
+#include "entropy.h"
 #include <sys/file.h>
 #include <sys/stat.h>
 

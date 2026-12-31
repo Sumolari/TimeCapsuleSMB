@@ -4,6 +4,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 import re
 
 from timecapsulesmb.core.net import ipv4_literal, ipv6_literal, is_link_local_ip, parse_endpoint
@@ -62,6 +63,7 @@ DEFAULTS = {
     "TC_VFS_AIO_FORK_DISABLED": "false",
     "TC_DEBUG_LOGGING": "false",
     "TC_ATA_IDLE_SECONDS": "300",
+    "TC_OTLP_ENDPOINT": "",
 }
 
 ENV_FILE_KEYS = [
@@ -79,6 +81,7 @@ ENV_FILE_KEYS = [
     "TC_VFS_AIO_FORK_DISABLED",
     "TC_DEBUG_LOGGING",
     "TC_ATA_IDLE_SECONDS",
+    "TC_OTLP_ENDPOINT",
     "TC_CONFIGURE_ID",
     # The AirPort MAC configure confirmed, so commands find the device again
     # after DHCP moves it (services.locate).
@@ -472,6 +475,27 @@ def device_ata_idle_seconds(value: str) -> str:
     return str(DEVICE_ATA_IDLE_FALLBACK_SECONDS)
 
 
+# The device reads at most 255 bytes for one value (common/config.h) and joins
+# the signal path to it (telemetry/main.c).
+OTLP_ENDPOINT_MAX_LENGTH = 200
+
+
+def validate_otlp_endpoint(value: str, field_name: str) -> Optional[str]:
+    """The base URL of an OTLP/HTTP collector, or empty for no telemetry."""
+    if value == "":
+        return None
+    if value.startswith("https://"):
+        return f"{field_name} must start with http://. The device has no TLS, so use a collector on your local network."
+    if not re.fullmatch(r"http://[A-Za-z0-9._~:/%\[\]-]+", value) or len(value) > OTLP_ENDPOINT_MAX_LENGTH:
+        return f"{field_name} must be a URL such as http://192.168.1.10:4318."
+    try:
+        parts = urlsplit(value)
+        valid = bool(parts.hostname) and parts.port != 0
+    except ValueError:
+        valid = False
+    return None if valid else f"{field_name} must be a URL such as http://192.168.1.10:4318."
+
+
 def validate_airport_syap(value: str, field_name: str) -> Optional[str]:
     if not value:
         return f"{field_name} cannot be blank."
@@ -514,6 +538,7 @@ CONFIG_VALIDATORS: dict[str, Callable[[str, str], Optional[str]]] = {
     "TC_VFS_AIO_FORK_DISABLED": validate_bool,
     "TC_DEBUG_LOGGING": validate_bool,
     "TC_ATA_IDLE_SECONDS": validate_unsigned_integer,
+    "TC_OTLP_ENDPOINT": validate_otlp_endpoint,
 }
 
 
@@ -538,6 +563,7 @@ CONFIGURE_VALIDATED_KEYS = (
     "TC_VFS_AIO_FORK_DISABLED",
     "TC_DEBUG_LOGGING",
     "TC_ATA_IDLE_SECONDS",
+    "TC_OTLP_ENDPOINT",
 )
 MANAGED_VALIDATED_KEYS = (
     "TC_HOST",
@@ -553,6 +579,7 @@ MANAGED_VALIDATED_KEYS = (
     "TC_VFS_AIO_FORK_DISABLED",
     "TC_DEBUG_LOGGING",
     "TC_ATA_IDLE_SECONDS",
+    "TC_OTLP_ENDPOINT",
 )
 MANAGED_REQUIRED_FILE_KEYS = (
     "TC_HOST",

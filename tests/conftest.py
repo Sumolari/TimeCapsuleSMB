@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from unittest import mock
 
 import pytest
 
@@ -69,14 +68,6 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         (kept if zlib.crc32(item.nodeid.encode()) % count == index - 1 else dropped).append(item)
     items[:] = kept
     config.hook.pytest_deselected(items=dropped)
-
-
-@pytest.fixture(autouse=True)
-def block_unmocked_telemetry_posts(monkeypatch: pytest.MonkeyPatch):
-    post_mock = mock.Mock(side_effect=AssertionError("tests must not send telemetry"))
-    monkeypatch.setattr("timecapsulesmb.telemetry.http_post_json", post_mock)
-    yield
-    post_mock.assert_not_called()
 
 
 @pytest.fixture(autouse=True)

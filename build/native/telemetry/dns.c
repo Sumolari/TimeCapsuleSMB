@@ -3,7 +3,7 @@
 #include "telemetry.h"
 #include "errclass.h"
 #include "../common/testhook.h"
-#include "entropy.h"
+#include "../service/entropy.h"
 #include "../common/iflist.h"
 
 #define TYPE_A 1

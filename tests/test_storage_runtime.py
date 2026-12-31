@@ -890,7 +890,7 @@ class StorageRuntimeTests(unittest.TestCase):
         self.assertNotIn("PAYLOAD_DEVICE_HINT", rendered)
         self.assertIn(f"TC_DEPLOY_RELEASE_TAG={RELEASE_TAG}\n", rendered)
         self.assertIn(f"TC_DEPLOY_CLI_VERSION_CODE={CLI_VERSION_CODE}\n", rendered)
-        self.assertIn("TELEMETRY=true\n", rendered)
+        self.assertIn("TELEMETRY=false\n", rendered)
         self.assertIn("INTERNAL_SHARE_USE_DISK_ROOT=1\n", rendered)
         self.assertNotIn("SMB_BIND_LAN_ONLY", rendered)
         self.assertIn("SMB_BROWSE_COMPATIBILITY=1\n", rendered)
@@ -935,16 +935,6 @@ class StorageRuntimeTests(unittest.TestCase):
                               capture_output=True, text=True, check=True)
         self.assertEqual(proc.stdout, "unset|unset\n")
         self.assertNotIn("TC_SHARE_NAME", rendered)
-
-    def test_flash_runtime_config_can_disable_telemetry(self) -> None:
-        rendered = render_flash_runtime_config(
-            AppConfig.from_values({}),
-            PayloadHome("/Volumes/dk2", "/dev/dk2", ".samba4"),
-            payload=PAYLOAD,
-            telemetry_enabled=False,
-        )
-
-        self.assertIn("TELEMETRY=false\n", rendered)
 
     def test_the_payload_record_names_the_volume_its_disk_and_the_crc32_of_each_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

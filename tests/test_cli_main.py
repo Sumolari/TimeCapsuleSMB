@@ -30,11 +30,6 @@ from timecapsulesmb.discovery.bonjour import (
     BonjourServiceInstance,
     BonjourResolvedService,
 )
-from timecapsulesmb.services.version_check import (
-    DEFAULT_DOWNLOAD_URL,
-    VERSION_CHECK_URL,
-    VersionCheckResult,
-)
 from timecapsulesmb.install_validation import InstallCheckResult
 
 from tests.cli_support import CliTestCase, FakeCommandContext, REPO_ROOT, SRC_ROOT
@@ -49,72 +44,11 @@ class CliMainTests(CliTestCase):
 
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("invalid choice: 'repair-xattrs'", stderr.getvalue())
-        self._version_check.assert_not_called()
 
     def test_dispatches_to_command_handler(self) -> None:
         with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": mock.Mock(return_value=7)}):
             rc = main(["doctor", "--skip-smb"])
         self.assertEqual(rc, 7)
-        self._version_check.assert_called_once_with(appcast=True)
-
-    def test_main_blocks_outdated_client_before_dispatch(self) -> None:
-        stderr = io.StringIO()
-        command = mock.Mock(return_value=7)
-        self._version_check.return_value = VersionCheckResult(
-            should_block=True,
-            message="This version is no longer supported. Please update before continuing.",
-            download_url=DEFAULT_DOWNLOAD_URL,
-        )
-
-        with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": command}):
-            with redirect_stderr(stderr):
-                rc = main(["doctor", "--skip-smb"])
-
-        self.assertEqual(rc, 1)
-        command.assert_not_called()
-        output = stderr.getvalue()
-        self.assertIn(f"Checking current version from: {VERSION_CHECK_URL}", output)
-        self.assertIn(f"Client version is out of date, download the latest version from: {DEFAULT_DOWNLOAD_URL}", output)
-        self.assertNotIn("is available", output)
-
-    def test_main_names_a_newer_release_and_still_runs_the_command(self) -> None:
-        stdout, stderr = io.StringIO(), io.StringIO()
-        command = mock.Mock(return_value=7)
-        self._version_check.return_value = VersionCheckResult(
-            should_block=False,
-            local_version_code=30800,
-            available_version_code=30900,
-            available_version="3.9.0",
-            source="network",
-        )
-
-        with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": command}):
-            with redirect_stdout(stdout), redirect_stderr(stderr):
-                rc = main(["doctor", "--skip-smb"])
-
-        self.assertEqual(rc, 7)
-        command.assert_called_once_with(["--skip-smb"])
-        self.assertEqual(stderr.getvalue(), f"TimeCapsuleSMB v3.9.0 is available: {DEFAULT_DOWNLOAD_URL}\n")
-        self.assertEqual(stdout.getvalue(), "")
-
-    def test_main_tells_a_homebrew_install_to_upgrade_with_brew(self) -> None:
-        stderr = io.StringIO()
-        command = mock.Mock(return_value=0)
-        self._version_check.return_value = VersionCheckResult(
-            should_block=False,
-            local_version_code=30800,
-            available_version_code=30900,
-            available_version="3.9.0",
-            source="network",
-        )
-
-        with mock.patch.dict("os.environ", {"TCAPSULE_CLIENT": "homebrew"}):
-            with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": command}):
-                with redirect_stderr(stderr):
-                    rc = main(["doctor"])
-
-        self.assertEqual(rc, 0)
-        self.assertEqual(stderr.getvalue(), "TimeCapsuleSMB v3.9.0 is available: run `brew update && brew upgrade tcapsule`\n")
 
     def test_version_flag_prints_the_cli_version_without_a_command(self) -> None:
         stdout = io.StringIO()
@@ -127,47 +61,12 @@ class CliMainTests(CliTestCase):
         self.assertEqual(raised.exception.code, 0)
         self.assertEqual(stdout.getvalue(), f"tcapsule {CLI_VERSION}\n")
         command.assert_not_called()
-        self._version_check.assert_not_called()
 
-    def test_main_names_no_release_when_current_or_unknown(self) -> None:
-        cases = {
-            "same_release": (30800, "3.8.0"),
-            "older_release": (30700, "3.7.0"),
-            "unknown": (None, None),
-        }
-        for name, (code, version) in cases.items():
-            with self.subTest(name=name):
-                stderr = io.StringIO()
-                command = mock.Mock(return_value=0)
-                self._version_check.return_value = VersionCheckResult(
-                    should_block=False,
-                    local_version_code=30800,
-                    available_version_code=code,
-                    available_version=version,
-                    source="network",
-                )
-
-                with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": command}):
-                    with redirect_stderr(stderr):
-                        rc = main(["doctor"])
-
-                self.assertEqual(rc, 0)
-                self.assertEqual(stderr.getvalue(), "")
-
-    def test_main_skips_version_check_for_command_help(self) -> None:
-        command = mock.Mock(return_value=0)
-        with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": command}):
-            rc = main(["doctor", "--help"])
-
-        self.assertEqual(rc, 0)
-        self._version_check.assert_not_called()
-        command.assert_called_once_with(["--help"])
-
-    def test_main_dispatches_when_version_check_raises(self) -> None:
+    def test_main_makes_no_request_before_the_command(self) -> None:
         command = mock.Mock(return_value=7)
-        self._version_check.side_effect = RuntimeError("version check failed")
 
-        with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": command}):
+        with mock.patch("timecapsulesmb.cli.main.COMMANDS", {"doctor": command}), \
+             mock.patch("urllib.request.urlopen", side_effect=AssertionError("no request may start here")):
             rc = main(["doctor", "--skip-smb"])
 
         self.assertEqual(rc, 7)

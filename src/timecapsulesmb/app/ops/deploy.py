@@ -27,7 +27,6 @@ from timecapsulesmb.app.ops.common import (
 )
 from timecapsulesmb.device.disk_errors import read_disk_failing_evidence_conn
 from timecapsulesmb.device.errors import DeviceError
-from timecapsulesmb.identity import load_install_identity
 from timecapsulesmb.services.app import (
     AppOperationError,
     OperationResult,
@@ -210,7 +209,6 @@ def deploy_operation(params: dict[str, object], context: AppOperationContext) ->
     target = resolve_request_target(config, context, profile="deploy", include_probe=True)
     connection = target.connection
     app_paths = resolve_app_paths(config_path=config_path(params))
-    telemetry_enabled = load_install_identity().telemetry_enabled
     settings = resolve_managed_settings(sent_settings, config)
 
     try:
@@ -327,7 +325,7 @@ def deploy_operation(params: dict[str, object], context: AppOperationContext) ->
             config,
             connection=connection,
             prepared_plan=prepared_plan,
-            runtime_config=DeployRuntimeConfig.from_settings(settings, telemetry_enabled=telemetry_enabled),
+            runtime_config=DeployRuntimeConfig.from_settings(settings),
             callbacks=context.to_operation_callbacks(),
             on_before_flush=lambda: context.log("Flushing deployed payload to disk..."),
             on_verified=lambda verification: context.log(verification.detail),

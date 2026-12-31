@@ -88,7 +88,7 @@ class DeployRuntimeConfigTests(unittest.TestCase):
     def test_a_setting_the_app_leaves_out_comes_from_the_env(self) -> None:
         config = AppConfig.from_values({"TC_REQUIRE_SMB_SIGNING": "true", "TC_MDNS_ADVERTISE_AFP": "true"})
         settings = resolve_managed_settings(managed_setting_params({"mdns_advertise_afp": False}), config)
-        runtime = DeployRuntimeConfig.from_settings(settings, telemetry_enabled=True)
+        runtime = DeployRuntimeConfig.from_settings(settings)
         self.assertIs(runtime.require_smb_signing, True)
         self.assertIs(runtime.mdns_advertise_afp, False)
         self.assertIs(runtime.rsync_enabled, False)

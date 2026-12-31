@@ -4,23 +4,23 @@
 #include "errclass.h"
 #include "../common/testhook.h"
 
-/* An HTTP/1.0 client for the heartbeat POST, so telemetry needs no fork
- * to report: when the process table is full, curl could not start, and a
- * heartbeat sent then is the one that matters.
+/* An HTTP/1.0 client for the OTLP POST, so telemetry needs no fork to
+ * report: when the process table is full, curl could not start, and a
+ * report sent then is the one that matters.
  *
- * Only the response head is read: the server stores the heartbeat before
+ * Only the response head is read: the server accepts the data before
  * it answers, so a 2xx status line, once its head is complete, is
  * delivery, and the body is never read. A server that answers with a long
- * body cannot make a stored heartbeat look undelivered. The whole request,
+ * body cannot make accepted data look undelivered. The whole request,
  * name lookup included, has TC_HTTP_DEADLINE_MS on the monotonic clock (NTP
- * steps the wall clock right after boot, when the boot heartbeat is in
+ * steps the wall clock right after boot, when the first export can be in
  * flight). TERM stops it within a second.
  *
  * The addresses are tried in turn, in tc_dns_resolve's order (IPv6 first).
  * An exchange that ends before the server's head arrives (no connection
  * within TC_HTTP_CONNECT_MS, a reset, a close or a stall) moves on to the next
- * address, sending the request again (a heartbeat carries its id, which
- * the server stores once, keeping the latest attempt). Every address but
+ * address, sending the request again (a log record carries its report ID, so a
+ * reader can see a repeat). Every address but
  * the last has at most TC_HTTP_ADDRESS_MS for its exchange, so an IPv6 path
  * that connects and then stalls cannot use up the time IPv4 needs; the last
  * has what is left. A complete head, 2xx or not, is the server's answer and
@@ -28,12 +28,13 @@
  * request is still being sent (a 401 or 413 before it reads the body) looks
  * like a reset: its answer is not read.
  *
- * The head goes into a static buffer, so a heartbeat allocates nothing
+ * The head goes into a static buffer, so an export allocates nothing
  * while the device is short of memory. The outcome says why a request
  * failed: the device short of descriptors, buffers or memory for a socket
  * or its traffic (LOCAL_RESOURCE, errclass.h), the network or name lookup
  * (NETWORK, a close before any byte of an answer included), an answer that
- * is not a complete 2xx head (SERVER), or TERM (CANCELLED). Across
+ * is not a complete head or that asks for a retry (SERVER), any other answer
+ * that is not 2xx (REJECTED), or TERM (CANCELLED). Across
  * addresses, and with a failed name lookup counted as one more failure, a
  * server that was reached outranks the others, and otherwise the device's
  * want of resources outranks the network (merge_failure). */
@@ -173,7 +174,9 @@ static int send_all(int fd, const char *data, size_t len, long long deadline) {
  *   close before the blank line            SERVER, next address
  *   no blank line by TC_HTTP_HEADER_MAX    SERVER, answered
  *   blank line, 2xx status                 DELIVERED
- *   blank line, any other status line      SERVER, answered
+ *   blank line, 408 429 502 503 504        SERVER, answered
+ *   blank line, any other status           REJECTED, answered
+ *   blank line, no status                  SERVER, answered
  *   reset or stall before the blank line   NETWORK (LOCAL_RESOURCE for
  *                                          want of buffers), next address
  *
@@ -181,12 +184,17 @@ static int send_all(int fd, const char *data, size_t len, long long deadline) {
  * only repeat; "next address" moves on (telemetry_http). Whatever follows
  * the blank line is never read. */
 
+/* The statuses the OTLP specification says to retry. */
+static int retryable(int status) {
+    return status == 408 || status == 429 || status == 502 || status == 503 || status == 504;
+}
+
 /* One exchange with one address by until: DELIVERED, or why it failed,
  * with *answered set when the failure is the server's complete answer
  * (the table above). */
 static enum tc_outcome exchange(const struct tc_dns_addr *addr, unsigned port, const char *request, size_t request_len,
                                 const char *payload, size_t payload_len, long long until, int *answered) {
-    /* Static: a heartbeat must not need memory the device may not have. */
+    /* Static: an export must not need memory the device may not have. */
     static char head[TC_HTTP_HEADER_MAX + 1];
     size_t used = 0;
     int fd = connect_to(addr, port, until), status, error;
@@ -233,7 +241,12 @@ static enum tc_outcome exchange(const struct tc_dns_addr *addr, unsigned port, c
     }
     /* The status is its first three digits, as curl reads it, so a longer
      * number cannot overflow the parse. */
-    if (sscanf(head, "HTTP/1.%*d %3d", &status) != 1 || status < 200 || status > 299) goto refused;
+    if (sscanf(head, "HTTP/1.%*d %3d", &status) != 1) goto refused;
+    if (status < 200 || status > 299) {
+        result = retryable(status) ? TC_OUTCOME_SERVER : TC_OUTCOME_REJECTED;
+        *answered = 1;
+        goto done;
+    }
     result = TC_OUTCOME_DELIVERED;
     goto done;
 refused:
@@ -272,10 +285,10 @@ int telemetry_http(const char *url, const char *payload, enum tc_outcome *outcom
         return -1;
     deadline = started + TC_HTTP_DEADLINE_MS;
     n = snprintf(request, sizeof(request),
-                 "POST %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: timecapsulesmb-telemetry/" HEARTBEAT_AGENT_VERSION
-                 "\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %lu\r\n"
+                 "POST %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: timecapsulesmb\r\n"
+                 "Content-Type: application/json\r\nContent-Length: %lu\r\n"
                  "Connection: close\r\n\r\n",
-                 path, host_header, HEARTBEAT_TOKEN, (unsigned long)payload_len);
+                 path, host_header, (unsigned long)payload_len);
     if (n < 0 || (size_t)n >= sizeof(request)) return -1;
     if (tc_dns_resolve(host, addrs, TC_DNS_MAX_ADDRS, &count, deadline, &resource))
         result = merge_failure(result, resource ? TC_OUTCOME_LOCAL_RESOURCE : TC_OUTCOME_NETWORK);

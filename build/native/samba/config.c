@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include "../common/config.h"
+#include "../telemetry/telemetry.h"
 #include <sys/utsname.h>
 
 static int boolean(const struct config_item *item, int fallback) {
@@ -37,7 +38,7 @@ static void payload_name(struct tc_payload_name *name, const struct config_item 
 
 int tc_runtime_config_load(struct tc_runtime_config *config) {
     /* Native NBNS is automatic; stale NBNS_ENABLED values must not block startup. */
-    struct config_item items[] = {{"TELEMETRY", "", 0},
+    struct config_item items[] = {{TC_OTLP_ENDPOINT_KEY, "", 0},
                                   {"RSYNC_ENABLED", "", 0},
                                   {"INTERNAL_SHARE_USE_DISK_ROOT", "", 0},
                                   {"SMB_BROWSE_COMPATIBILITY", "", 0},
@@ -69,7 +70,7 @@ int tc_runtime_config_load(struct tc_runtime_config *config) {
     if (getenv("TC_TEST_NETBSD4"))
         config->netbsd4 = 1;
 #endif
-    config->telemetry = boolean(&items[0], 1);
+    config->telemetry = !strncmp(items[0].value, "http://", 7);
     config->rsync = boolean(&items[1], 0);
     config->internal_root = boolean(&items[2], 0);
     config->browse_compatibility = boolean(&items[3], 0);
@@ -87,7 +88,7 @@ int tc_runtime_config_load(struct tc_runtime_config *config) {
     config->ata_idle = number(&items[15], 300, 0, 86400);
     config->require_signing = boolean(&items[16], 0);
     payload_name(&config->payload, &items[17], &items[18], &items[19], &items[20]);
-    if (config->telemetry < 0 || config->rsync < 0 || config->internal_root < 0 ||
+    if (config->rsync < 0 || config->internal_root < 0 ||
         config->browse_compatibility < 0 || config->any_protocol < 0 || config->require_signing < 0 ||
         config->require_encryption < 0 || config->disable_encryption < 0 || config->netatalk < 0 ||
         config->aio_fork < 0 || config->debug < 0 || config->discovery_debug < 0 || config->advertise_afp < 0 ||

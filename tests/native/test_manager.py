@@ -658,7 +658,7 @@ def fill(path,size):
 def test_a_lock_directory_past_the_limit_restarts_smbd_with_it_empty(manager):
     root,start,events,wait,_,_=manager
     locks=root/'locks'
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     start()
     # Staging empties the directory before smbd's first start; Samba's files
     # come after it.
@@ -855,7 +855,7 @@ def test_samba_and_discovery_never_use_the_name_read_before_the_hostname_was_set
     root,start,events,wait,_,_=manager
     (root/'name').write_text("Kevin's AirPort Time Capsule")
     (root/'hostname').write_text('')
-    write_config(root,'TELEMETRY=0\n')
+    write_config(root,'OTLP_ENDPOINT=\n')
     process=start()
     wait(lambda rows:any(e['role']=='discovery' and '--diskless' in e['args'] for e in rows))
     time.sleep(2) # The first settings read has finished without a hostname.
@@ -867,7 +867,7 @@ def test_samba_and_discovery_never_use_the_name_read_before_the_hostname_was_set
     # The next read now has the hostname. It must derive the same name and
     # change nothing. Telemetry starting proves that read was applied (a
     # telemetry change alone does not reload Samba).
-    write_config(root,'TELEMETRY=1\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n');process.send_signal(signal.SIGHUP)
     rows=wait(started('telemetry'))
     assert not any(e['role']=='smbd' and e['kind'] in ('reload','stop') for e in rows)
     assert len(smbd_starts(rows))==1
@@ -1049,7 +1049,7 @@ def deploy_checksum(root,rsync=False,disk='dk2'):
     than smbd, so a check against the wrong binary's checksum shows."""
     payload=root/disk/'.samba4'
     good=(payload/'smbd').read_bytes()
-    lines=['TELEMETRY=0']
+    lines=['OTLP_ENDPOINT=']
     if rsync:
         (payload/'rsync').write_bytes(good+b'# rsync\n');(payload/'rsync').chmod(0o755)
         (payload/'rsyncd.conf').write_text('[Data]\npath = /old/ShareRoot\n')
@@ -1424,7 +1424,7 @@ def test_a_restart_for_a_listener_is_reported_once_per_manager(manager):
     # How often a program misses a listener in the field: one listener: report
     # per manager and program, whatever the number of restarts.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'no-ipv6').touch()
     start()
     wait(lambda rows:len(smbd_starts(rows))>=3,60)
@@ -1935,7 +1935,7 @@ def test_a_verdict_that_changes_is_reported_again(manager,monkeypatch,tmp_path):
     root,start,events,wait,_,_=manager
     payload=root/'dk2/.samba4/smbd'
     good=deploy_checksum(root)
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     damage(payload,good)
     control=tmp_path/'eio'
     monkeypatch.setenv('TC_TEST_EIO',f'@{control}')
@@ -1955,7 +1955,7 @@ def test_a_slow_copy_is_reported_once_per_manager(manager,monkeypatch):
     root,start,events,wait,_,_=manager
     pad(root/'dk2/.samba4/smbd')
     deploy_checksum(root)
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     monkeypatch.setenv('TC_TEST_SLOW_READ',f"20000:{root/'dk2/.samba4/smbd'}")
     start()
     wait(lambda rows:smbd_starts(rows),40)
@@ -1971,7 +1971,7 @@ def test_a_slow_copy_dropped_from_a_full_queue_is_sent_once_it_fits(manager,monk
     root,start,events,wait,_,_=manager
     pad(root/'dk2/.samba4/smbd')
     deploy_checksum(root)
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-exit').write_text('1')
     (root/'hostname').write_text('')
     sleepers(root,*[(8101+i,8101+i,0,LSSLEEP,0,400,0,'biowait',f'q{i+1}') for i in range(5)])
@@ -1995,7 +1995,7 @@ def test_a_full_once_report_list_sends_no_new_report(manager,monkeypatch,tmp_pat
     root,start,events,wait,_,_=manager
     payload=root/'dk2/.samba4'
     good=deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     damage(payload/'smbd',good)
     monkeypatch.setenv('TC_TEST_EIO_OPEN',str(payload/'rsync'))
     control=tmp_path/'eio'
@@ -2020,7 +2020,7 @@ def test_once_reports_waiting_or_in_flight_fill_the_list(manager,monkeypatch,tmp
     root,start,events,wait,_,_=manager
     payload=root/'dk2/.samba4'
     good=deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     damage(payload/'smbd',good)
     monkeypatch.setenv('TC_TEST_EIO_OPEN',str(payload/'rsync'))
     control=tmp_path/'eio'
@@ -2042,7 +2042,7 @@ def test_once_reports_waiting_or_in_flight_fill_the_list(manager,monkeypatch,tmp
 
 def test_verdicts_are_not_reported_with_telemetry_off(manager,monkeypatch):
     root,start,events,wait,_,_=manager
-    deploy_checksum(root) # TELEMETRY=0
+    deploy_checksum(root) # OTLP_ENDPOINT=
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/smbd'))
     start()
     until(root,lambda:verdicts(root)==(probe.DISK_PAYLOAD_UNREADABLE,))
@@ -2056,7 +2056,7 @@ def test_a_payload_verdict_is_reported_once_per_manager(manager,monkeypatch,faul
     # of the copy: one heartbeat says it, as for a disk that will not mount.
     root,start,events,wait,_,_=manager
     good=deploy_checksum(root)
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     if fault=='eio':
         monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/smbd'))
     else:
@@ -2077,7 +2077,7 @@ def test_a_short_write_restarts_telemetry_and_the_report_goes_to_the_next_daemon
     # starts writes no event of its own.
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     (root/'report-short').touch()
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     start()
@@ -2098,7 +2098,7 @@ def test_a_report_with_an_invalid_reason_is_dropped_not_handed(manager,monkeypat
     # never delivered, is queued again once reasons are valid.
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     (root/'report-invalid').touch()
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     start()
@@ -2115,7 +2115,7 @@ def test_a_report_waits_for_a_daemon_that_cannot_start_and_keeps_its_token(manag
     # its token, so the server keeps one row for both.
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     (root/'report-exit').write_text('1')
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     # Held until fork fails, so no daemon can replace it at once.
@@ -2148,7 +2148,7 @@ def test_an_answer_written_before_the_daemon_exits_is_read_before_the_reap(manag
     # report is delivered once and not handed to the next daemon.
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     (root/'report-answer-exit').touch()
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     start()
@@ -2169,7 +2169,7 @@ def test_lines_that_answer_no_handed_report_are_logged_once_and_ignored(manager,
     # token, and its answer ends it.
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     (root/toggle).touch()
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     start()
@@ -2188,7 +2188,7 @@ def test_part_of_a_line_from_a_daemon_that_died_does_not_reach_the_next(manager,
     # answers nothing, and the report would wait out that daemon's life.
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     (root/'report-partial-exit').touch()
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     start()
@@ -2202,20 +2202,20 @@ def test_part_of_a_line_from_a_daemon_that_died_does_not_reach_the_next(manager,
 def test_telemetry_off_ends_a_handed_report_and_its_token(manager,monkeypatch):
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     # The daemon holds the report (a POST retrying) while telemetry goes off.
     (root/'report-hold').touch()
     process=start()
     wait(lambda rows:verdict_reports(events),30)
     first=report_tokens(events)[0]
-    write_config(root,'TELEMETRY=0\nRSYNC_ENABLED=1\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=\nRSYNC_ENABLED=1\n');process.send_signal(signal.SIGHUP)
     # The daemon is stopped with it unanswered: dropped with its token.
     wait(lambda rows:any(e['role']=='telemetry' and e['kind']=='stop' for e in rows))
     (root/'report-hold').unlink()
     assert verdict_outcomes(events)==[]
     # On again: the verdict, never delivered, is a new report.
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n');process.send_signal(signal.SIGHUP)
     wait(lambda rows:0 in verdict_outcomes(events),30)
     assert verdict_reports(events)==['rsync:unreadable']*2
     assert report_tokens(events)[1]!=first
@@ -2224,7 +2224,7 @@ def test_telemetry_off_ends_a_handed_report_and_its_token(manager,monkeypatch):
 def test_a_failed_verdict_report_is_sent_again_until_delivered(manager,monkeypatch):
     root,start,events,wait,_,_=manager
     deploy_checksum(root,rsync=True)
-    write_config(root,'TELEMETRY=1\nRSYNC_ENABLED=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nRSYNC_ENABLED=1\n')
     (root/'report-exit').write_text('1')
     monkeypatch.setenv('TC_TEST_EIO',str(root/'dk2/.samba4/rsync'))
     start()
@@ -2388,7 +2388,7 @@ def test_rsync_modules_follow_the_shares_and_the_running_rsync_keeps_serving(man
     root,start,events,wait,inventory,volumes=manager
     deploy_checksum(root,rsync=True)
     def configure(disk_root):
-        write_config(root,f'TELEMETRY=0\nRSYNC_ENABLED=1\nINTERNAL_SHARE_USE_DISK_ROOT={disk_root}\n')
+        write_config(root,f'OTLP_ENDPOINT=\nRSYNC_ENABLED=1\nINTERNAL_SHARE_USE_DISK_ROOT={disk_root}\n')
     def modules():
         # The payload rules hold bytes that are no text on their own.
         text=(root/'ram/etc/rsyncd.conf').read_bytes().decode('utf-8','replace')
@@ -2702,7 +2702,7 @@ def test_a_retry_pass_over_another_disk_never_confirms_a_missing_payload(manager
     root,start,_,wait,inventory,volumes=manager
     broken=dict(deviceName='sd2',partitions=[dict(deviceName='dk4',name='More',format='hfs',users=1,uuid=bytes([0x33])*16)])
     inventory([*volumes,broken]);(root/'fail-claim').write_text('dk4')
-    write_config(root,'TELEMETRY=0\nDISKD_USE_VOLUME_ATTEMPTS=1\n')
+    write_config(root,'OTLP_ENDPOINT=\nDISKD_USE_VOLUME_ATTEMPTS=1\n')
     smbd=root/'dk2/.samba4/smbd';away=smbd.with_name('smbd.away');smbd.rename(away)
     start();first_pass_without_the_payload(root,wait)
     away.rename(smbd)
@@ -2764,10 +2764,10 @@ def test_unavailable_mast_retains_service_and_singleton_refuses_duplicate(manage
 def test_telemetry_preference_does_not_reload_samba(manager):
     root,start,events,wait,_,_=manager
     process=start();wait(started('smbd'))
-    write_config(root,'TELEMETRY=1\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n');process.send_signal(signal.SIGHUP)
     wait(started('telemetry'))
     assert not any(e['role']=='smbd' and e['kind'] in ('reload','stop') for e in events())
-    write_config(root,'TELEMETRY=0\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=\n');process.send_signal(signal.SIGHUP)
     wait(lambda rows:any(e['role']=='telemetry' and e['kind']=='stop' for e in rows))
 
 
@@ -2779,7 +2779,7 @@ def test_an_old_telemetry_daemon_holds_back_only_telemetry_until_it_is_killed(ma
     foreign=sleeper(ignore_term=True)
     try:
         external(root,f'{foreign.pid} 1 {foreign.pid} S telemetry /old/telemetry --daemon\n')
-        write_config(root,'TELEMETRY=1\n')
+        write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
         start();wait(started('smbd'))
         assert not any(e['role']=='telemetry' for e in events())
         assert foreign.wait(timeout=15)==-signal.SIGKILL
@@ -2793,7 +2793,7 @@ def test_failed_name_read_keeps_last_identity_without_renaming_samba(manager):
     root,start,events,wait,_,_=manager
     process=start();wait(started('smbd'))
     before=(root/'ram/etc/smb.conf').read_bytes()
-    (root/'bad-name').touch();write_config(root,'TELEMETRY=1\n')
+    (root/'bad-name').touch();write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     process.send_signal(signal.SIGHUP)
     # Telemetry starting proves the same settings job completed, avoiding a
     # timing assertion that could pass before the failed name read was handled.
@@ -2869,7 +2869,7 @@ def test_rsync_is_owned_then_drained_before_its_ram_files_are_removed(manager):
     rsync=next(e for e in values if e['role']=='rsync' and e['kind']=='start')
     assert rsync['ppid']==process.pid and rsync['group']==rsync['pid']
     assert rsync['args'][:2]==['--daemon','--no-detach']
-    write_config(root,'TELEMETRY=0\nRSYNC_ENABLED=0\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=\nRSYNC_ENABLED=0\n');process.send_signal(signal.SIGHUP)
     wait(lambda rows:any(e['role']=='rsync' and e['kind']=='stop' for e in rows)
          and not (root/'ram/sbin/rsync').exists() and not (root/'ram/etc/rsyncd.conf').exists())
     assert not (root/'ram/etc/rsyncd.conf').exists()
@@ -3183,7 +3183,7 @@ def watch_lines(root,what):
 
 def test_an_owner_that_never_exits_after_its_term_is_watched_and_reported_once(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     stock=StockDiskd(root)
     try:
         acpd_rows(root)
@@ -3205,7 +3205,7 @@ def test_an_owner_already_wedged_when_the_manager_starts_is_watched_while_busy(m
     # A manager started after the deadlock finds diskd asleep in netio: its
     # TERM waits for good, and the watch says so.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     stock=StockDiskd(root,wmesg='netio')
     try:
         start()
@@ -3772,7 +3772,7 @@ def test_healthy_rechecks_do_not_restat_or_restage_disk_software(manager):
     # Deploy owns software replacement. Reconciliation of unchanged MaSt and
     # Healthy reconciliation must not read the sleeping HDD to fingerprint executables.
     (root/'dk2/.samba4/smbd').unlink()
-    write_config(root,'TELEMETRY=1\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n');process.send_signal(signal.SIGHUP)
     wait(started('telemetry'))
     assert len([e for e in events() if e['role']=='smbd' and e['kind']=='start'])==1
     assert not any(e['role']=='smbd' and e['kind']=='stop' for e in events())
@@ -3813,7 +3813,7 @@ def test_boot_and_rechecks_never_migrate_or_consume_legacy_metadata(manager,chan
     helper.write_text(f'#!{sys.executable}\nfrom pathlib import Path\nPath({str(root/"MIGRATED")!r}).touch()\n')
     helper.chmod(0o755)
     process=start();wait(started('smbd'))
-    write_config(root,'TELEMETRY=1\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n');process.send_signal(signal.SIGHUP)
     wait(started('telemetry'))
     if change=='hotplug':
         (root/'mounts').write_text(f'{root}/dk2 dk2 1\n{root}/dk3 dk3 1\n')
@@ -3828,10 +3828,10 @@ def test_ata_tuning_runs_at_start_and_preference_change_not_healthy_rechecks(man
     volumes[0]['deviceName']='wd0';inventory(volumes)
     process=start();wait(started('smbd'))
     assert [e['args'] for e in events() if e['role']=='ata']==[['wd0','setidle','300']]
-    write_config(root,'TELEMETRY=1\n');process.send_signal(signal.SIGHUP)
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n');process.send_signal(signal.SIGHUP)
     wait(started('telemetry'))
     assert len([e for e in events() if e['role']=='ata'])==1
-    write_config(root,'TELEMETRY=1\nATA_IDLE_SECONDS=1800\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\nATA_IDLE_SECONDS=1800\n')
     process.send_signal(signal.SIGHUP)
     wait(lambda rows:len([e for e in rows if e['role']=='ata'])==2)
     assert [e['args'] for e in events() if e['role']=='ata'][-2:]==[
@@ -3998,7 +3998,7 @@ def test_another_disks_broken_copy_is_never_asked_for_and_counts_as_none(manager
 def test_launch_trims_actual_payload_logs_and_preserves_debug(manager,debug_key):
     root,start,events,wait,_,_=manager
     debug = debug_key is not None
-    write_config(root,'TELEMETRY=0\n'+(debug_key+'=1\n' if debug else ''))
+    write_config(root,'OTLP_ENDPOINT=\n'+(debug_key+'=1\n' if debug else ''))
     logs=root/'dk2/.samba4/logs';logs.mkdir()
     paths=[logs/'discovery.log',logs/'smbd-console.log']
     content=b'old data\n'*6000+b'tail data\n'*2000
@@ -4081,13 +4081,13 @@ def test_unreadable_but_appendable_console_log_does_not_block_samba(manager):
 @pytest.mark.parametrize('initial', [0, 1])
 def test_internal_export_root_change_reloads_without_restarting(manager, initial):
     root, start, events, wait, _, _ = manager
-    write_config(root,f'TELEMETRY=0\nINTERNAL_SHARE_USE_DISK_ROOT={initial}\n')
+    write_config(root,f'OTLP_ENDPOINT=\nINTERNAL_SHARE_USE_DISK_ROOT={initial}\n')
     process = start()
     rows = wait(started('smbd'))
     pid = next(e['pid'] for e in rows if e['role'] == 'smbd' and e['kind'] == 'start')
     before = (root/'ram/etc/smb.conf').read_text()
     usb = next(line for line in before.splitlines() if 'tc:volume dk3 =' in line)
-    write_config(root,f'TELEMETRY=0\nINTERNAL_SHARE_USE_DISK_ROOT={1-initial}\n')
+    write_config(root,f'OTLP_ENDPOINT=\nINTERNAL_SHARE_USE_DISK_ROOT={1-initial}\n')
     process.send_signal(signal.SIGHUP)
     wait(lambda rows: any(e['role'] == 'smbd' and e['kind'] == 'reload' for e in rows))
     after = (root/'ram/etc/smb.conf').read_text()
@@ -4157,7 +4157,7 @@ def report_matches(events,outcome):
 
 def test_buffer_stall_raises_wakes_in_process_and_restores_after_the_stall(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root)
     start();wait(started('smbd'))
     kernel(root,(4242,'getnewbuf'),(4243,'select'))
@@ -4189,7 +4189,7 @@ def test_buffer_stall_raises_wakes_in_process_and_restores_after_the_stall(manag
 
 def test_buffer_stall_recovers_while_every_fork_fails(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root)
     # The daemon the report goes to must run before forks fail.
     start();wait(started('smbd'));wait(started('telemetry'))
@@ -4210,7 +4210,7 @@ def test_buffer_stall_recovers_while_every_fork_fails(manager):
 
 def test_unsent_reports_are_merged_into_the_worst_outcome_and_longest_wait(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root)
     start();wait(started('smbd'));wait(started('telemetry'))
     # No daemon to hand reports to: it exits and cannot start again.
@@ -4237,7 +4237,7 @@ def test_a_stop_with_a_report_handed_waits_only_for_the_daemon(manager):
     # The daemon holds a report (a POST retrying) when the manager stops:
     # TERM ends the daemon, the report is dropped, and the manager exits.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-hold').touch()
     kernel(root)
     process=start();wait(started('smbd'))
@@ -4255,7 +4255,7 @@ def test_a_crashed_telemetry_daemon_whose_child_holds_its_group_is_killed_and_re
     # its group: the group gets TERM, then SIGKILL after TC_CHILD_GRACE_MS,
     # and the next daemon gets the report again under the same token.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'telemetry-worker').touch()
     (root/'report-hold').touch()
     kernel(root)
@@ -4290,7 +4290,7 @@ def test_report_completion_preserves_new_episodes_and_retries_failed_snapshot(ma
     # daemon exited instead (1): the next daemon gets the report merged
     # with that episode, under the same token.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-hold').touch()
     (root/'report-exit').write_text(str(status))
     kernel(root)
@@ -4336,7 +4336,7 @@ def test_a_held_report_is_not_handed_again_while_its_daemon_lives(manager):
     # The hold spans manager passes its log shows: one finds a stuck
     # process, a later one sees it gone (their reports wait their turn).
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-hold').touch()
     kernel(root)
     start();wait(started('smbd'))
@@ -4360,7 +4360,7 @@ def test_a_buffer_stall_report_with_an_invalid_reason_is_dropped_with_its_episod
     # jam reports: the episode's report is dropped with a line in the log,
     # never handed later, and the reports behind it go on.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-invalid').touch()
     kernel(root)
     start();wait(started('smbd'));wait(started('telemetry'))
@@ -4376,7 +4376,7 @@ def test_a_buffer_stall_report_with_an_invalid_reason_is_dropped_with_its_episod
 
 def test_a_daemon_that_dies_holding_a_report_hands_it_to_the_next_under_its_token(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-hold').touch()
     kernel(root)
     start();wait(started('smbd'))
@@ -4409,7 +4409,7 @@ def test_failed_wake_is_logged_once(manager):
 
 def test_buffer_stall_that_outlasts_the_raise_is_restored_then_raised_again(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root)
     start();wait(started('smbd'))
     kernel(root,(4242,'getnewbuf'))
@@ -4438,7 +4438,7 @@ def test_post_raise_stall_counts_as_stuck(manager):
 
 def test_capped_stall_is_rechecked_and_raised_once_the_cache_shrinks(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root)
     start();wait(started('smbd'))
     kernel(root,(4242,'getnewbuf'),bufmem=RAISED_LOWATER)
@@ -4467,7 +4467,7 @@ def test_capped_stall_that_clears_is_not_reported_with_telemetry_off(manager):
 
 def test_refused_raise_is_logged_once_and_wakes_nothing(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root,readonly=True)
     start();wait(started('smbd'))
     kernel(root,(4242,'getnewbuf'),readonly=True)
@@ -4667,7 +4667,7 @@ def test_waiting_process_that_keeps_running_is_not_stuck(manager):
 
 def test_long_stuck_episode_is_reported_then_its_end_is_reported(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     start();wait(started('smbd'))
     pid,group=smbd_ids(events)
     sleepers(root,(pid,group,0,LSSLEEP,0,0,2000,'needbuf','smbd'))
@@ -4683,7 +4683,7 @@ def test_long_stuck_episode_is_reported_then_its_end_is_reported(manager):
 
 def test_stuck_episode_shorter_than_the_report_time_is_not_reported(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     start();wait(started('smbd'))
     sleepers(root,(6001,6001,0,LSSLEEP,0,0,0,'biowait','rsync'))
     until(root,lambda:'stuck: pid 6001' in stderr(root))
@@ -4699,7 +4699,7 @@ def test_stuck_episode_shorter_than_the_report_time_is_not_reported(manager):
 
 def test_failed_stuck_report_is_retried_and_keeps_its_order(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-exit').write_text('1')
     start();wait(started('smbd'))
     sleepers(root,(7001,7001,0,LSSLEEP,0,400,0,'biowait','smbd'))
@@ -4722,7 +4722,7 @@ def test_failed_stuck_report_is_retried_and_keeps_its_order(manager):
 
 def test_buffer_stall_and_stuck_reports_are_handed_one_at_a_time(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root)
     start();wait(started('smbd'))
     # One process, waiting for a buffer without a kill being able to wake it.
@@ -4745,7 +4745,7 @@ def test_failing_buffer_stall_and_stuck_reports_each_keep_their_token(manager):
     # it, as itself, while the stuck report waits at the queue's front; once
     # it is delivered the stuck report goes, under its own token.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-exit').write_text('1')
     kernel(root)
     start();wait(started('smbd'))
@@ -4792,7 +4792,7 @@ def test_unreadable_process_table_is_logged_once_and_holds_audits_until_it_retur
 
 def test_stuck_report_waits_for_a_buffer_stall_to_end(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     kernel(root)
     start();wait(started('smbd'))
     kernel(root,(5000,'getnewbuf'))
@@ -4810,7 +4810,7 @@ def test_stuck_report_waits_for_a_buffer_stall_to_end(manager):
 
 def test_failed_report_requeued_into_a_full_queue_drops_the_newest(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-hold').touch()
     (root/'report-exit').write_text('1')
     start();wait(started('smbd'))
@@ -4874,7 +4874,7 @@ def test_disks_that_never_mount_are_titled_and_reported_once_until_one_mounts(ma
     # Disks that stopped answering: doctor reads unmounted= to say "restart",
     # and the heartbeat counts it in the field. Both wait out TC_UNMOUNTED_MS.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     never_mounts(root,how)
     start()
     wait_storage_failure(root,'activate')
@@ -4897,7 +4897,7 @@ def test_usb_disk_holding_the_only_samba_files_is_reported_as_usb(manager):
     # An AirPort Extreme, or a Time Capsule serving from USB: no internal disk
     # is involved, which the heartbeat says.
     root,start,events,wait,inventory,volumes=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     inventory(volumes[1:]);usb_payload(root)
     never_mounts(root,'refused',disks=('dk3',));(root/'mounts').write_text('')
     start()
@@ -4910,7 +4910,7 @@ def test_no_disk_mounts_and_the_one_with_the_samba_files_is_not_listed(manager):
     # Any listed disk may then be the one to repair or restart for: with none
     # in use, nothing shows that a reinstall is what is needed.
     root,start,events,wait,inventory,volumes=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     usb_payload(root);inventory(volumes[:1]);never_mounts(root,'refused')
     start()
     wait(lambda _:'unmounted' in title_words(root),20)
@@ -4945,7 +4945,7 @@ def test_a_disk_that_cannot_help_is_not_the_one_file_sharing_waits_for(manager):
     # The disk with the Samba files is mounted, read-only: a restart, which is
     # what unmounted= stands for, helps neither it nor by mounting the other.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     never_mounts(root,'refused',disks=('dk3',))
     (root/'mounts').write_text(f'{root}/dk2 dk2 0\n')
     start()
@@ -5038,7 +5038,7 @@ def test_unmounted_report_dropped_from_a_full_queue_is_sent_once_it_fits(manager
     # keep the front, so it never goes out meanwhile; once reports succeed it
     # is queued again and delivered once.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-exit').write_text('1')
     sleepers(root,*[(8101+i,8101+i,0,LSSLEEP,0,400,0,'biowait',f'q{i+1}') for i in range(5)])
     never_mounts(root,'refused')
@@ -5055,7 +5055,7 @@ def test_unmounted_report_waiting_in_flight_is_not_queued_again(manager):
     # The report is retried until delivered, but never while one is queued or
     # in flight: a slow POST must not turn into a queue of duplicates.
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     (root/'report-hold').touch()
     never_mounts(root,'refused')
     start()
@@ -5070,7 +5070,7 @@ def test_unmounted_report_waiting_in_flight_is_not_queued_again(manager):
 
 def test_second_unmounted_episode_in_one_manager_run_is_not_reported_again(manager):
     root,start,events,wait,_,_=manager
-    write_config(root,'TELEMETRY=1\n')
+    write_config(root,'OTLP_ENDPOINT=http://127.0.0.1:9\n')
     never_mounts(root,'refused')
     process=start()
     wait(lambda rows:len(unmounted_reports(events))==1,20)

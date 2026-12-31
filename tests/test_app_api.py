@@ -422,10 +422,6 @@ class AppApiTests(unittest.TestCase):
         self._telemetry_factory = self._exit_stack.enter_context(
             mock.patch("timecapsulesmb.app.service.TelemetryClient.from_config", return_value=self._telemetry_client)
         )
-        # This tripwire catches future tests that accidentally bypass the app-service telemetry mock.
-        self._telemetry_urlopen = self._exit_stack.enter_context(
-            mock.patch("timecapsulesmb.telemetry.http_post_json", side_effect=AssertionError("tests must not send telemetry"))
-        )
         # Every operation that restarts the device runs the restart guard,
         # which has its own tests (tests/test_wipe_disk.py): here it finds
         # nothing, without an SSH read of the tests' made-up address.
@@ -453,12 +449,6 @@ class AppApiTests(unittest.TestCase):
         )
         self._exit_stack.enter_context(
             mock.patch("timecapsulesmb.services.deploy._flash_files_holding_new_bytes", return_value=set())
-        )
-        self._install_identity = self._exit_stack.enter_context(
-            mock.patch(
-                "timecapsulesmb.app.ops.deploy.load_install_identity",
-                return_value=SimpleNamespace(telemetry_enabled=True),
-            )
         )
         self._xattr_migration = self._exit_stack.enter_context(
             mock.patch(
@@ -1615,6 +1605,15 @@ class AppApiTests(unittest.TestCase):
             self.assertEqual(payload["bootstrap_path"], str(bootstrap_path))
             self.assertIn("TELEMETRY=false", bootstrap_path.read_text())
 
+    def test_set_telemetry_operation_refuses_to_turn_telemetry_on(self) -> None:
+        collector = CollectingSink()
+
+        rc = service.run_api_request({"operation": "set-telemetry", "params": {"enabled": True}}, collector.sink)
+
+        self.assertEqual(rc, 1)
+        error = self.assert_single_terminal_event(collector, "error")
+        self.assertEqual(error["code"], "validation_failed")
+
     def test_telemetry_identity_operation_is_not_exposed(self) -> None:
         collector = CollectingSink()
 
@@ -2020,7 +2019,6 @@ class AppApiTests(unittest.TestCase):
         telemetry_error = self._telemetry_client.emit.call_args_list[-1].kwargs["error"]
         self.assertIn(timeout, telemetry_error)
         self.assertIn("stage=upload_boot_files", telemetry_error)
-        self._telemetry_urlopen.assert_not_called()
 
     def run_failing(self, raise_error, *, wifi_client: bool | None = None, connection: SshConnection | None = None):
         """A deploy that fails with raise_error(); `wifi_client` is what its
@@ -2798,7 +2796,6 @@ class AppApiTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self._telemetry_factory.assert_called_once()
         self.assertEqual(self._telemetry_client.emit.call_count, 2)
-        self._telemetry_urlopen.assert_not_called()
 
     def test_dispatcher_failure_telemetry_uses_app_operation_context(self) -> None:
         collector = CollectingSink()
@@ -8155,7 +8152,7 @@ class AppApiTests(unittest.TestCase):
         self.assertEqual(finished["stage"], "upload_smbd")
         self.assertIn("Caused by: Timed out copying smbd to remote path /Volumes/dk2/.samba4/smbd over SSH", finished["error"])
 
-    def test_deploy_writes_disabled_install_telemetry_preference_to_flash_config(self) -> None:
+    def test_deploy_writes_telemetry_off_to_flash_config(self) -> None:
         volume = MaStVolume(
             "wd0",
             "dk2",
@@ -8171,7 +8168,6 @@ class AppApiTests(unittest.TestCase):
             captured["flash_config"] = source_resolver[GENERATED_FLASH_CONFIG_SOURCE].read_text()
             raise SshCommandTimeout("Timed out copying deployment payload")
 
-        self._install_identity.return_value = SimpleNamespace(telemetry_enabled=False)
         rc, _collector = self.run_confirmed_deploy_with_mast(
             disk_lists.list_with(volume),
             payload_home_selection=PayloadHomeSelection(PayloadHome("/Volumes/dk2", "/dev/dk2", ".samba4"), ()),

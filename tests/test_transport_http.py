@@ -1,13 +1,12 @@
 """transport.http against a real HTTP server on loopback."""
 from __future__ import annotations
 
-import json
 import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from timecapsulesmb.transport.http import USER_AGENT, HttpError, http_get, http_post_json
+from timecapsulesmb.transport.http import USER_AGENT, HttpError, http_get
 
 
 class _Server:
@@ -108,34 +107,6 @@ class HttpGetTests(unittest.TestCase):
     def test_an_unusable_url_fails(self) -> None:
         with self.assertRaises(HttpError):
             http_get("not a url", timeout=5, max_bytes=100)
-
-
-class HttpPostJsonTests(unittest.TestCase):
-    def test_posts_the_body_with_json_and_caller_headers(self) -> None:
-        body = json.dumps({"event": "x"}).encode("utf-8")
-        with _Server({"/events": (202, b"")}) as server:
-            status = http_post_json(
-                f"{server.url}/events", body, timeout=5, headers={"Authorization": "Bearer t"},
-            )
-        self.assertEqual(status, 202)
-        request = server.requests[0]
-        self.assertEqual(request["method"], "POST")
-        self.assertEqual(request["body"], body)
-        self.assertEqual(request["headers"]["Content-Type"], "application/json")
-        self.assertEqual(request["headers"]["Authorization"], "Bearer t")
-        self.assertEqual(request["headers"]["User-Agent"], USER_AGENT)
-
-    def test_an_error_status_is_returned_not_raised(self) -> None:
-        with _Server({"/events": (503, b"busy"), "/bad": (400, b"no")}) as server:
-            self.assertEqual(http_post_json(f"{server.url}/events", b"{}", timeout=5), 503)
-            self.assertEqual(http_post_json(f"{server.url}/bad", b"{}", timeout=5), 400)
-
-    def test_no_answer_raises(self) -> None:
-        with self.assertRaises(HttpError):
-            http_post_json(f"http://127.0.0.1:{_closed_port()}/events", b"{}", timeout=5)
-        with _Server({}) as server:
-            with self.assertRaises(HttpError):
-                http_post_json(f"{server.url}/drop", b"{}", timeout=5)
 
 
 if __name__ == "__main__":

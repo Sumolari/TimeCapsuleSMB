@@ -486,7 +486,7 @@ def test_compose_table_matches_its_generator():
     assert generator.render() == (ROOT / "build/native/storage/compose_table.h").read_text()
 
 
-@pytest.mark.parametrize("text", ["RSYNC_ENABLED=maybe\n", "TELEMETRY=$(touch bad)\n", "REQUIRE_SMB_SIGNING=maybe\n",
+@pytest.mark.parametrize("text", ["RSYNC_ENABLED=maybe\n", "OTLP_ENDPOINT=$(touch bad)\n", "REQUIRE_SMB_SIGNING=maybe\n",
                                  "REQUIRE_SMB_ENCRYPTION=1\nDISABLE_SMB_ENCRYPTION=1\n",
                                  "RSYNC_ENABLED='unterminated\n"])
 def test_invalid_configuration_is_rejected_before_render(renderer, text):

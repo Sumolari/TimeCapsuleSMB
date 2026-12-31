@@ -11,7 +11,6 @@ import pytest
 from tests.fixtures.bonjour import install_native, records
 from timecapsulesmb.app import helper, service
 from timecapsulesmb.discovery import native_dns_sd
-from timecapsulesmb.telemetry import TelemetryClient
 
 
 def main():
@@ -34,7 +33,6 @@ def main():
         return proc
     patch.setattr(native_dns_sd._ProcessOwner, "launch", report)
     patch.setattr(service, "ensure_install_id", lambda: None)
-    patch.setattr(TelemetryClient, "from_config", lambda *a, **k: TelemetryClient(endpoint="https://invalid.invalid", token=None, context=None, enabled=False))
     return helper.main([])
 
 

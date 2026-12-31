@@ -1,3 +1,50 @@
+# TimeCapsuleSMB with opt-in telemetry
+
+This is a modified version of [jamesyc/TimeCapsuleSMB](https://github.com/jamesyc/TimeCapsuleSMB) v3.9.1. The changes started on 2026-12-30.
+
+**Changes from the original version:**
+- The telemetry to the server of the original author is removed, from the device and from the `tcapsule` command.
+- The device can send telemetry to **your** OpenTelemetry collector. This is off until you give an address. There is no default address.
+- The `tcapsule` command itself sends no telemetry, and it does not look for new versions when it starts.
+
+## Telemetry
+
+To turn it on, give the base address of a collector that accepts OTLP/HTTP with JSON:
+
+```bash
+tcapsule configure --otlp-endpoint http://192.168.1.10:4318   # save it for each deploy
+tcapsule deploy --otlp-endpoint http://192.168.1.10:4318      # use it for this deploy only
+```
+
+To turn it off, use `--no-otlp` in the same commands. The change starts on the device after the next `deploy`. Without an address, the telemetry process does not start.
+
+| Signal | Path | Data | Interval |
+|---|---|---|---|
+| Metrics | `/v1/metrics` | `timecapsule.uptime`, `timecapsule.memory.free`, `timecapsule.files.open`, `timecapsule.processes` | 60 seconds |
+| Metrics | `/v1/metrics` | `timecapsule.service.up` for SMB | 5 minutes |
+| Metrics | `/v1/metrics` | `timecapsule.service.up` for SSH | 90 minutes |
+| Logs | `/v1/logs` | Faults of disks, files, and services | When they occur |
+
+Each message identifies the device with `host.name` (the device name), `service.version`, and `service.instance.id` (a random ID that `configure` makes).
+
+The device does not send the serial number, MAC address, IP address, share names, or process names. It does not store or run data from the collector. The collector can see the IP address of the connection.
+
+**Limits:**
+- The device has no TLS. It sends the data without encryption, and accepts only `http://` addresses. Use a collector in your local network.
+- The device does not send authentication headers.
+- To see the metrics message without sending it, run `service telemetry --print-metrics` on the device.
+
+**Warnings:**
+
+- **Do not install the files in `bin/`.** They are the binaries of the original author, and `service` contains the telemetry code. We must build them from this source first.
+- Do not use the release downloads or the Homebrew commands in this document. They install the original version.
+- The macOS app is not changed and is not supported here. Use the `tcapsule` command.
+- Other documents in this repository still describe the telemetry of the original version.
+
+The text below is from the original version.
+
+---
+
 # TimeCapsuleSMB
 
 [![CI](https://github.com/jamesyc/TimeCapsuleSMB/actions/workflows/ci.yml/badge.svg)](https://github.com/jamesyc/TimeCapsuleSMB/actions/workflows/ci.yml)
@@ -345,7 +392,7 @@ This should be treated as a LAN-only setup. Do not expose this SMB service direc
 
 Also note that the current auth model maps SMB access to `root` internally on the Time Capsule. That is a deliberate compatibility choice for this old firmware, as the version of NetBSD 6 running on the Time Capsule errors when Samba tries to switch users.
 
-The commands have logging and telemetry enabled by default. Errors and exceptions are logged so they can be easily investigated later.
+The commands have logging enabled by default. This version sends no telemetry.
 
 ## For Developers And Maintainers
 

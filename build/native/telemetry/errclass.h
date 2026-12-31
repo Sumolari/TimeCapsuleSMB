@@ -18,8 +18,7 @@
  *                       unreachable, reset and the rest are the network's
  *                       (OTHER)
  * tc_errno_record also counts fork() and socket() failures, and IO ones
- * for want of buffers (with socket()'s ENOBUFS), for the heartbeat's health
- * object. */
+ * for want of buffers (with socket()'s ENOBUFS), for the tests. */
 enum tc_op { TC_OP_FORK, TC_OP_PIPE, TC_OP_SOCKET, TC_OP_OPEN, TC_OP_IO };
 enum tc_errno_class { TC_ERR_OTHER, TC_ERR_RESOURCE, TC_ERR_FAMILY };
 

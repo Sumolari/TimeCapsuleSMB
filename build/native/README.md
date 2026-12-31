@@ -9,7 +9,7 @@ the same unified source list.
 | --- | --- |
 | `service manager` | Event-driven supervision, Apple volume activation, guarded RAM staging, Samba configuration and child lifetimes. |
 | `service discovery` | Bonjour registrations through Apple's mDNSResponder and one owned native wcifsnd child. |
-| `service telemetry --daemon` | Heartbeat collection, POST and scheduling. |
+| `service telemetry --daemon` | Opt-in OTLP export (`telemetry/telemetry.h`). |
 | `service --print-*` | Existing identity, hashing and network diagnostics. |
 
 Build the device image with `build/service.sh`, `build/serviceoldle.sh`, or
@@ -744,266 +744,20 @@ failed wait, stall precedence and the reason timer.
 
 ## Telemetry protocol
 
-State machines in the telemetry process, each documented beside its code:
+Telemetry is off until the installer gives a collector address. `telemetry/telemetry.h`
+states the rules for consent, address, and data. The root `README.md` lists the data.
 
-- heartbeat planning and which acp facts a heartbeat keeps: the top of `planner.h`
-- one attempt, from planned to finished: `heartbeat_finished`, `main.c`
-- the report the manager handed over: `struct tc_report_slot`, `main.c`
-- the manager's side of the hand-off: `pump_reports`, `service/manager.c`
-- the pending heartbeat id: `struct tc_heartbeat_ident`, `telemetry.h`
-- health events and peaks: `health.h`
-- probe phases: `probe_track`, `health.c`
-- nameserver verdicts: `judge()`, `dns.c`
-- reading an HTTP answer: the table above `exchange()`, `http.c`
+- `main.c`: the daemon. It holds one manager report at a time, and doubles the wait
+  after each failed export, from 60 seconds to 15 minutes. It drops metrics that
+  fail, and keeps a report until the collector accepts or refuses it.
+- `otlp.c`: writes each message, and removes process names from reports.
+- `health.c`: reads the kernel counters, and asks SMB and SSH for an answer.
+- `http.c` and `dns.c`: the network client, which starts no process. The table above
+  `exchange()` gives the result for each answer.
+- `pump_reports` in `service/manager.c`: the manager's side of the report channel.
 
-Schema 2 reports `debug_logging` (Samba or mDNS) and `advertise_afp`, using
-null for unreadable settings. It omits `nbns_enabled`: native NBNS is always on,
-and the server treats that field as optional. `plan_error` contains a
-short critical-facts failure reason and is omitted on success.
-
-Agent version 4 and later name the router by its serial (ACP `sySN`) or, when ACP never
-gave one, `mac-` and the device's hardware address; every heartbeat also carries
-`mac`, which joins the two. There is no hashed ID. The address is ACP's `waMA`,
-which every collection reads anyway. Early in boot it holds a placeholder that
-every unit of a model shares (`00:01:02:03:04:05` on NetBSD 6, `00:0a:aa:bb:cc:dd`
-on NetBSD 4), which counts as no answer. The daemon holds its boot heartbeat a
-minute from its start, so the collection that heartbeat makes, its first, usually
-finds a usable `waMA` (and its first POST finds the network up). The last usable
-answer is kept. Until there is one, a heartbeat sends the interface table's address
-of the moment if it is not a placeholder (the lowest-index interface with one),
-which names a router whose ACP never answered this process (ACPd hung, or no
-process to fork), else `"mac":null`. With no serial either there is no router ID:
-the heartbeat fails `acp_unavailable`, and the planner's retries collect again.
-
-A heartbeat never needs to fork while the device is in trouble: HTTP/1.0 and DNS
-are native (`http.c`, `dns.c`; libc `getaddrinfo` would add about 250 KB), the
-response head lands in a static buffer, and identity and network plan come from one
-acp collection (`heartbeat_facts.c`): `sySN`, `syAP`, `syAM`, then the plan's ten
-keys (`syNm` among them), one child at a time under the 30 s budget, stopping at
-the first timeout, the first child that cannot start (a full process table stays
-full) or the first that starts but cannot run `acp` (exit 126 or 127: no
-descriptor for `/dev/null`, no `acp`), which the next would meet too; `acp`
-killed by a signal fails only its own key. A process table read within 2 of
-`kern.maxproc` forks no acp child at all (`tc_health_room_for_child`, the probes'
-rule) and counts `acp_skipped`: the facts kept serve whatever their age; with
-none, the interface table's address names the router and the plan is built from
-the interface table and the flash config alone (`plan_error` `acp-skipped`, no
-`plan_age_sec`). The skip is no failure of the attempt, whose outcome is the
-POST's own. A table that cannot be read stops nothing. A key stopped because the budget ran out is `BUDGET`, not a timeout, and is
-counted in `acp_budget_exhausted`. Values once read are kept for the process's life, and an
-empty answer never replaces one: `acp` prints nothing and exits 0 for any failed get, so
-an ACPd that cannot answer reads as every key empty (a collection that loses the serial
-this process read before is not complete, so a retry reads acp again; a unit that never
-gave a serial keeps its facts). The plan is
-built from the last validated one (`device_plan_history_update`, shared with
-discovery's plan loop), so a collection that loses keys reports the roles it kept,
-with `plan_error` and `plan_stale_sec`. A heartbeat that collects nothing resends
-the last plan with `plan_age_sec`; that includes a retry after a failed POST, so a
-boot heartbeat delivered on its second try carries one of about a minute. A value never read goes out empty: the router
-is named by its serial or hardware address, so a missing model or name does not
-change which router a heartbeat is from.
-
-The POST tries the server's addresses in order, IPv6 first. An attempt that ends
-before the response headers (connect error or timeout, a reset, a close or a stall)
-moves to the next address and sends the request again, so a broken IPv6 path falls
-back to IPv4; every address but the last gets 25 s of the 70 s request limit. A
-close before any byte of an answer is a network failure (a middlebox can accept and
-hang up), and a connect or send that fails for want of buffers or memory is a local
-one, which gets the local retry rules. A
-complete head, a non-2xx one included, is never retried elsewhere. The server stores
-a heartbeat before it answers, so a 2xx head is delivery and the body is never read:
-a long, cut-short or stalled body cannot make a stored heartbeat look undelivered. A
-heartbeat keeps one id from its first attempt until it is delivered,
-retries by the planner included, and the server keeps one row per id: a later
-attempt (higher `uptime_sec`) replaces a row whose answer never reached the device,
-so what the device noted between the attempts is not lost. A new reason or router ID
-starts a new id, and any delivered heartbeat ends the pending one (a delivered
-manager report restarts the schedule, so the heartbeat it outranked is not
-retried). A manager report's id is made from its token instead, so every daemon
-that sends one report sends one id, under a new reason too: a buffer-stall report
-handed to a new daemon after the last one exited carries the episodes that ended
-meanwhile. The resolver asks
-each `resolv.conf` nameserver for A and AAAA (127.0.0.1 only when the file does not
-exist or names no usable server; a link-local one needs its scope, `%bridge0` or
-`%3`, mapped through the interface table), on NetBSD libc's schedule: two rounds over the
-list, in which the first server gets 5 s and then 10 s and every later one that time
-divided by the number of servers (at least 1 s), the second round resending under the
-same ids, on the socket each server was first asked on (so a late reply to the first
-still counts), only what a server left unanswered. Each server is asked for A and AAAA
-at once, where libc's `getaddrinfo` asks for AAAA and then A, each through the whole
-schedule. A SERVFAIL, REFUSED or truncated reply counts as that type answered
-with nothing, so once the other type is answered too it moves on without waiting
-out the server, and a server that answered both is not asked again. An answer
-whose A reply failed or was lost is held while the other nameservers and the A
-resend get their turn, as libc takes its separate A query on, and a better answer
-from them wins. A later nameserver that says the name has no address does not throw
-it away: libc's `res_queryN` sends A and AAAA apart and returns the records any query
-brought. It goes as AAAA records beside an NXDOMAIN for A do (below). One function (`judge()` in `dns.c`, with its table)
-gives each nameserver's answers a verdict. NXDOMAIN for A, or nothing to both types
-(clean empty replies, or NXDOMAIN for AAAA beside a clean empty A reply), is final
-unless another nameserver already gave half an answer: the lookup fails without
-asking another nameserver or falling back, as libc's does, but the kept answer for the name stays for a later
-lookup that no nameserver answers. AAAA records beside an NXDOMAIN for A are used
-at once (not kept), as libc uses them; the AAAA reply is waited for within the
-server's time, and if it does not come the lookup fails unless another nameserver
-already gave half an answer (libc would ask the next nameserver for AAAA; a server
-that answers A and loses AAAA is broken). NXDOMAIN
-for AAAA alone is AAAA answered with nothing. An answer whose A reply came back clean is
-cached for the shortest TTL among its addresses and CNAMEs (60 s to a day) and kept
-7 days as a fallback for a DNS outage (no usable answer from any nameserver). An
-answer with addresses but no clean A reply is used but not kept, and the IPv4
-addresses from the last clean answer, while it is under 7 days old, follow its own:
-a device whose IPv6 does not reach the server can still get there over IPv4.
-
-The daemon keeps every decision in one `struct telemetry_daemon` (`main.c`):
-
-- `planner.c`: one machine for the boot heartbeat (held 60 s from the daemon's
-  start; `--once` never waits), the report the manager handed over, the
-  scheduled one every 12 hours, and the extra `resource_high` one health requests (spaced 1, 2, 4, 8,
-  then 12 hours, back to 1 after a quiet day), in that order when several are
-  wanted; each daemon start sends its boot heartbeat before any report. Failures back off by kind: a local
-  failure (no process, descriptor or memory) retries every minute ten times, then
-  every five minutes; network, server and missing identity double from a minute, up to
-  six hours. What waits caps that wait when the next attempt is planned, counted
-  from the failure: while health requests a heartbeat, at most the extra spacing;
-  while a report is held, at most 10 minutes. A request or report that comes
-  during a long back-off so shortens it at once. A report keeps facts as
-  resource_high does.
-  A boot or scheduled retry after a network or server failure sends the facts
-  it has, without forking acp, while they come from a complete collection
-  under an hour old; an extra one keeps any facts under 12 hours old, counted
-  from the last collection, so a chronic health event still reads acp twice a
-  day; a local failure keeps whatever it has; a missing identity always reads
-  again. Any delivered heartbeat restarts the 12-hour schedule.
-  The top of `planner.h` has the transition table and the facts table.
-- `health.c`, `health_read.c`, `health_json.c`: readers take a sample every 15 s
-  (`sysctl` only: process table, files, memory, the kernel message buffer)
-  and probe rounds of loopback sshd and smbd (sshd and smbd over IPv4, then
-  smbd over IPv6, one probe per service at a time): the first when the boot
-  hold ends, so the boot heartbeat carries it, then every 90 minutes. A round
-  is skipped (and retried in 5 minutes, which forks nothing) unless the last
-  sample read the table and it is more than 2 below `kern.maxproc`, where a
-  probe's own child could refuse a client; the IPv6 probe asks the same of
-  the table read again after the IPv4 pair, whose children may not have
-  exited yet. sshd logs every probe (ACPd runs it with `-e` and writes its
-  stderr to `/var/log/ACPd.log` on the RAM disk; AirPort Utility's log, `acp
-  -q logm`, does not show it), so sshd is probed over IPv4 only, which shows
-  a wedged sshd as well as both families would. sshd gets one
-  short line that is not an SSH identification, so it
-  logs the probe by name and closes before forking a pre-auth child; both
-  servers then get a clean shutdown. A probe ends `ok`, `closed` (accepted, then
-  hung up before answering), `silent`, `refused`, `timeout` (no connect within
-  2 s: nothing accepts), `down` (another connect error, which is this kernel's own,
-  such as no route to `::1`; sent with its `errno`) or `absent`; a connect,
-  send or receive that fails for want of buffers or descriptors is skipped and
-  counted as a socket failure, and no `::1` on the kernel skips the probe. A refusal is
-  `refused` only from a target that answered before, and for smbd only while its
-  listener runs (the manager stops smbd on purpose and reports why); otherwise
-  `absent`. An sshd that answered and then died is refused, so it triggers. `closed` and `silent` always count as
-  failures (the port accepted); `refused` and `timeout` count only from a target
-  that answered before, so one that never did cannot fail every round; `down`
-  never counts, since no server causes it and real clients never use loopback.
-  Each target has a phase (`probe_track` in `health.c`): a counted failure below
-  the trigger makes it `confirming` and brings the next round 5 minutes later;
-  reaching the trigger reports it once (`reported`) and goes back to 90
-  minutes; `ok` or `absent` ends the episode. A skipped probe, a whole round
-  skipped near a full table, or an uncounted failure ends a confirmation and
-  clears its count, so a failure from long ago never joins a later one. A
-  lasting failure costs one or two extra rounds, not one every 5 minutes; a
-  round skipped near a full table is retried after 5 minutes, or after 90 when
-  a target's latest result was a counted failure, so a table that stays near
-  full costs at most one extra round per 90 minutes. A
-  target's result expires after 12 hours without a probe of it (rounds
-  skipped near a full table): every sample checks, and the target then goes
-  out as `none` with its episode over, so no heartbeat carries a result
-  older than the heartbeat before it. A
-  service already refusing or not accepting when telemetry starts is never
-  counted; issue 429's wedge accepts and closes, which counts. The kernel message scan keeps the
-  previous read and treats what follows the largest overlap with its end as
-  new. A count is close, not exact: new copies of a line that floods the whole
-  buffer can hide, and a ring that moved more than its size less 128 bytes
-  between reads is read as all new, so a sighting in what is left of the old
-  text counts twice, as one does in a read the kernel tore (a message printed
-  just as the buffer is copied: neither kernel locks the copy). Pure detectors (`threshold`, `probe_track`,
-  `kmsg_scan`) note events in a ledger, documented at each. Requesting events
-  (`procs`, `files`, `kmsg` for a full process or file table, `probe`) ask for an
-  extra heartbeat once armed (after the boot heartbeat, or 15 minutes of uptime;
-  before that they go out only as `news`, with the boot heartbeat); the rest (`kmsg_warning`, `ram`, `fork`, `socket`, `acp_timeout`,
-  `acp_empty`)
-  ride along as `news`. An mbuf or cluster pool at its limit is a
-  `kmsg_warning` (`pool_limit`): neither kernel counts mbuf drops
-  (`kern.mbuf.stats` `m_drops` stays 0), and `m_drain` also counts the
-  pagedaemon's reclaims. The JSON writer returns the events it
-  wrote; only a delivered heartbeat clears them.
-
-Each heartbeat carries `delivery` (failed attempts since the last delivered one,
-by kind, and when the first failed) and `health`: `procs`, `procs_peak` and
-`procs_first_high` snapshots (counts, the largest groups by name and depth, wait
-channels, largest resident sizes, most descriptors, smbd's children), files, memory,
-`kmsg` (per pattern: first and last new sighting, count, `at_start`),
-`probes` (per target: the last result, `none` if no probe of it ran yet; the
-streak of counted failures; counts per result; `errno` beside a `down` result; `first_fail_at` and
-`last_fail_at`, the first and latest counted failure of the current or last
-episode; `probed_at`, its latest real probe), `probe_rounds_skipped`, fork failures (one
-per acp collection) and socket failures, `acp_timeouts`,
-`acp_budget_exhausted`, `acp_empty` (collections where every identity key
-answered with nothing: an ACPd that cannot answer), `acp_skipped` (collections
-not run because the process table was near full), `triggers` and `news`. Times are monotonic seconds since
-boot, the clock of `uptime_sec`, so they compare across telemetry restarts. A health object that does not
-fit goes as null and its events wait. `procs_peak`, `procs_first_high`, the files
-`peak` and `mem.min_free` cover the time since the last delivered heartbeat, which
-reported the ones before.
-
-The manager's own heartbeats (stuck processes, buffer stalls, a disk that
-will not mount, a payload or rsync verdict, a slow copy, a lock-directory
-reset, diskd) go through the daemon. Its stdin is a socketpair (lifetime as
-for every role, and a channel, `common/linechan.h`): the manager writes
-`report <token> <reason>`, one report at a time, and the daemon answers
-`delivered <token>` once the report's POST is delivered. The daemon sends the
-report as a heartbeat of its own, under the manager's reason and an id made
-from the token, so every daemon that sends one report sends one id and the
-server keeps one row. It keeps the report through failed tries, on its
-planner's back-off. A daemon that exits while an acp child still holds its
-process group is started again once the manager has killed that group
-(TERM, then SIGKILL after `TC_CHILD_GRACE_MS`), and the manager keeps its
-reports until then. Neither side selects on the socket: the manager reads it
-first in each pass, before it reaps the daemon, so an answer written before an
-exit is read; the daemon reads it at the start of each pass and while an acp
-collection waits, and keeps what it reads. A daemon that crashes with the
-report unanswered leaves it to the manager, which hands it to the next daemon
-under the same token; an answer lost between the manager's read and the reap,
-or to a stop, costs one more POST under that id. Telemetry turned off drops
-the report and its token, and a manager that stops keeps nothing (its reports
-live only in the manager). A daemon whose channel closes (the manager died)
-exits at the start of its next pass. An acp collection that sees the close
-first stops as on TERM, and its heartbeat is not sent, since keys cut short
-would read as an ACP that fails; a POST already under way finishes, and a
-report it delivers goes unanswered. A report's row carries the daemon's health
-and delivery record, and its delivery resets them, so the server reads both
-from every row, not only scheduled ones. The manager hands nothing while the
-buffer cache is stalled. A second report, or a line that is no report, is a
-bug: the daemon logs it once and ignores it. Its acp children get `/dev/null`
-on stdin, not the channel.
-
-`--once [reason]` performs one cycle; `--print-payload [reason]` only prints.
-Both take one sample and one probe round first. `--once` shares nothing with a
-running daemon, so it can run beside one. Opt-out is read again just before the
-POST, so turning telemetry off while an attempt collects sends nothing (the
-daemon then exits).
-
-The POST to `/v1/router-heartbeats` uses schema version 2 and preserves the
-original device fields. It adds `target_lane` (`6`, `4le`, `4be`), which tells the
-server a native agent sent it. A 2xx head ends the heartbeat; the body is never
-read, so a reply from an older server that asks for a debug job is delivery like
-any other.
-
-Agent version 4 and older (v3.9.0 and before) ran a signed debug executable
-when the server asked; version 5 removed that, along with its Ed25519 key and
-the `/mnt/Memory` workspace lock. `telemetry --cleanup` stays as a no-op that
-exits 0, for the uninstall of older apps, which runs it. No debug job has
-been sent for a long time, so nothing waits for one or removes its files.
-Every stop ends the standalone `telemetry` and `heartbeat` daemons from
-before v3 with the other processes it stops by name, in one SSH command.
+In the sections above, "heartbeat" is the name that the original version used for
+a report that the manager gives to the daemon. This version exports it as an OTLP log.
 
 ## Builds and checks
 

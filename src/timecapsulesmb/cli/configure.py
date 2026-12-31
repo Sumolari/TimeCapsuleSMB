@@ -23,6 +23,7 @@ from timecapsulesmb.cli.runtime import (
     add_boolean_override_arguments,
     add_config_argument,
     add_no_input_argument,
+    add_otlp_arguments,
     add_password_source_arguments,
     confirm as confirm_prompt,
     no_input_enabled,
@@ -311,6 +312,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ssh_group.add_argument("--enable-ssh", action="store_true", help="Enable SSH via ACP if SSH is closed")
     ssh_group.add_argument("--no-enable-ssh", action="store_true", help="Fail instead of enabling SSH via ACP if SSH is closed")
     parser.add_argument("--json", action="store_true", help="Output a machine-readable configure result")
+    add_otlp_arguments(parser, scope="saved in the configuration")
     # Python 3.9 argparse can fail while formatting usage when a visible option
     # follows fully suppressed mutually exclusive groups. Keep these public flags
     # before the internal-only groups below.
@@ -650,6 +652,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         vfs_aio_fork_enabled=vfs_aio_fork_enabled,
                         debug_logging=args.debug_logging,
                         ata_idle_seconds=args.ata_idle_seconds,
+                        otlp_endpoint=args.otlp_endpoint,
                         probe=probe_for_context,
                         write_env=lambda path, output: write_configure_env_file(path, output, persist_password=True),
                     ),

@@ -8,6 +8,7 @@ from timecapsulesmb.cli.runtime import (
     add_boolean_override_arguments,
     add_config_argument,
     add_no_input_argument,
+    add_otlp_arguments,
     confirm,
     confirm_despite_failing_disk,
     confirm_usb_disk,
@@ -19,7 +20,8 @@ from timecapsulesmb.core.config import (
     effective_smb_security,
 )
 from timecapsulesmb.core.paths import resolve_app_paths
-from timecapsulesmb.identity import ensure_install_id, load_install_identity
+from timecapsulesmb.core.runtime_settings import effective_otlp_endpoint
+from timecapsulesmb.identity import ensure_install_id
 from timecapsulesmb.device.disk_errors import disk_failing_fields, read_disk_failing_evidence_conn
 from timecapsulesmb.device.errors import DeviceError
 from timecapsulesmb.telemetry import TelemetryClient
@@ -41,6 +43,7 @@ from timecapsulesmb.services.deploy import (
     prepare_deployment_plan,
     uploaded_file_message,
     upload_and_verify_deployment_payload,
+    telemetry_notice,
 )
 from timecapsulesmb.services.context import message_with_exception_cause
 from timecapsulesmb.services.payload_disk import picked_disk_evidence
@@ -91,6 +94,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="Enable the bundled writable rsync daemon on TCP port 873",
     )
+    add_otlp_arguments(parser, scope="for this deploy only")
     # Public flags go before the internal-only groups below (Python 3.9
     # argparse usage formatting; see configure).
     add_boolean_override_arguments(
@@ -187,7 +191,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     no_wait = deploy_options.no_wait
     ensure_install_id()
     app_paths = resolve_app_paths(config_path=args.config)
-    telemetry_enabled = load_install_identity().telemetry_enabled
     config = load_env_config(env_path=args.config)
     try:
         effective_smb_security(
@@ -300,6 +303,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if deploy_options.rsync_enabled and not args.json:
             print(RSYNC_ENABLED_WARNING, flush=True)
 
+        if not args.json:
+            print(telemetry_notice(effective_otlp_endpoint(config, args.otlp_endpoint)), flush=True)
+
         if args.dry_run:
             if args.json:
                 print_json(deployment_plan_to_jsonable(plan))
@@ -351,7 +357,6 @@ def main(argv: Optional[list[str]] = None) -> int:
                 connection=connection,
                 prepared_plan=prepared_plan,
                 runtime_config=DeployRuntimeConfig(
-                    telemetry_enabled=telemetry_enabled,
                     rsync_enabled=deploy_options.rsync_enabled,
                     debug_logging=args.debug_logging,
                     internal_share_use_disk_root=args.internal_share_use_disk_root,
@@ -363,6 +368,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     disable_smb_encryption=disable_smb_encryption,
                     fruit_metadata_netatalk=args.fruit_metadata_netatalk,
                     vfs_aio_fork_enabled=vfs_aio_fork_enabled,
+                    otlp_endpoint=args.otlp_endpoint,
                 ),
                 callbacks=command_context.to_operation_callbacks(),
                 on_pre_upload_action_done=report_pre_upload_action,

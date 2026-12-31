@@ -3,16 +3,19 @@
 argv: MARKERS STAGE... The deploy runs the named stages in order. Each stage
 records "<stage>.entered", waits for "<stage>.release" in MARKERS, writes a
 log event and records "<stage>.done". The test closes the helper's stdout
-during the first stage.
+during the first stage. The operation's events, which the client discards, go
+to MARKERS/events.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
 
 from timecapsulesmb.app import helper, service
 from timecapsulesmb.services.app import OperationResult
+from timecapsulesmb.telemetry import TelemetryClient
 
 
 def main() -> int:
@@ -34,6 +37,11 @@ def main() -> int:
             stage(context, name)
         return OperationResult(True, {"summary": "Deployment completed."})
 
+    def record(_client, event: str, **fields: object) -> None:
+        with (markers / "events").open("a") as events:
+            events.write(json.dumps({"event": event, **fields}, default=str) + "\n")
+
+    TelemetryClient.emit = record
     service.OPERATIONS["deploy"] = deploy
     return helper.main([])
 

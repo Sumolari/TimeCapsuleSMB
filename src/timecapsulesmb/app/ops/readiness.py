@@ -17,7 +17,7 @@ from timecapsulesmb.install_validation import (
     install_ok,
     validate_install,
 )
-from timecapsulesmb.identity import set_telemetry_enabled
+from timecapsulesmb.identity import ensure_install_id
 from timecapsulesmb.services.app import (
     AppOperationError,
     OperationResult,
@@ -62,16 +62,17 @@ def validate_install_operation(params: dict[str, object], context: AppOperationC
 def set_telemetry_operation(params: dict[str, object], context: AppOperationContext) -> OperationResult:
     if "enabled" not in params:
         raise AppOperationError("missing required parameter: enabled", code=ErrorCode.VALIDATION_FAILED)
-    enabled = bool_param(params, "enabled")
+    if bool_param(params, "enabled"):
+        raise AppOperationError("this fork has no telemetry", code=ErrorCode.VALIDATION_FAILED)
     context.stage("resolve_paths")
     app_paths = resolve_app_paths(config_path=config_path(params))
     context.stage("write_bootstrap")
-    identity = set_telemetry_enabled(enabled, app_paths.bootstrap_path)
+    install_id = ensure_install_id(app_paths.bootstrap_path)
     return OperationResult(
         True,
         telemetry_preference_payload(
-            install_id=identity.install_id,
-            telemetry_enabled=identity.telemetry_enabled,
+            install_id=install_id,
+            telemetry_enabled=False,
             bootstrap_path=str(app_paths.bootstrap_path),
         ),
     )

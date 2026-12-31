@@ -230,6 +230,18 @@ RSYNC_ENABLED_WARNING = (
     "Warning: rsync runs on TCP 873 as root and asks for no password. Anyone on this network can read, "
     "change or delete every file in the device's SMB shares. Turn it on only on a network you trust."
 )
+
+
+def telemetry_notice(endpoint: str) -> str:
+    if not endpoint:
+        return "Telemetry: off. The device sends no data."
+    return (
+        f"Telemetry: on. The device will send data to {endpoint} without encryption: its name, software version, "
+        "configuration ID, uptime, free memory, open files, number of processes, whether SMB and SSH answer, "
+        "and disk and service faults. Use --no-otlp to turn it off."
+    )
+
+
 # The migrator itself has no deadline (migration.NATIVE_TIMEOUT_SECONDS): a
 # command around it, such as saving its progress, timed out.
 XATTR_MIGRATION_TIMEOUT_MESSAGE = (
@@ -531,7 +543,6 @@ class PreparedDeployPlan:
 
 @dataclass(frozen=True)
 class DeployRuntimeConfig:
-    telemetry_enabled: bool = True
     rsync_enabled: bool = False
     debug_logging: bool | None = None
     internal_share_use_disk_root: bool | None = None
@@ -544,11 +555,11 @@ class DeployRuntimeConfig:
     fruit_metadata_netatalk: bool | None = None
     vfs_aio_fork_enabled: bool | None = None
     ata_idle_seconds: str | int | None = None
+    otlp_endpoint: str | None = None
 
     @classmethod
-    def from_settings(cls, settings: ManagedSettings, *, telemetry_enabled: bool) -> DeployRuntimeConfig:
+    def from_settings(cls, settings: ManagedSettings) -> DeployRuntimeConfig:
         return cls(
-            telemetry_enabled=telemetry_enabled,
             rsync_enabled=bool(settings.rsync_enabled),
             debug_logging=settings.debug_logging,
             internal_share_use_disk_root=settings.internal_share_use_disk_root,
@@ -561,6 +572,7 @@ class DeployRuntimeConfig:
             fruit_metadata_netatalk=settings.fruit_metadata_netatalk,
             vfs_aio_fork_enabled=settings.vfs_aio_fork_enabled,
             ata_idle_seconds=settings.ata_idle_seconds,
+            otlp_endpoint=settings.otlp_endpoint,
         )
 
 
@@ -2115,7 +2127,6 @@ def upload_and_verify_deployment_payload(
         payload=payload_record(
             volume_uuid=chosen_volume.adisk_uuid, builtin=chosen_volume.builtin, smbd_path=plan.smbd_path,
             rsync_path=plan.rsync_path),
-        telemetry_enabled=runtime_config.telemetry_enabled,
         rsync_enabled=runtime_config.rsync_enabled,
         debug_logging=runtime_config.debug_logging,
         internal_share_use_disk_root=runtime_config.internal_share_use_disk_root,
@@ -2128,6 +2139,7 @@ def upload_and_verify_deployment_payload(
         fruit_metadata_netatalk=runtime_config.fruit_metadata_netatalk,
         vfs_aio_fork_enabled=runtime_config.vfs_aio_fork_enabled,
         ata_idle_seconds=runtime_config.ata_idle_seconds,
+        otlp_endpoint=runtime_config.otlp_endpoint,
     )
     # What the device will run, whether saved or overridden for this deploy:
     # the CLI's option fields only show the flags that were passed.
@@ -2553,7 +2565,6 @@ def render_flash_runtime_config(
     payload_home: PayloadHome,
     *,
     payload: Mapping[str, str],
-    telemetry_enabled: bool = True,
     rsync_enabled: bool = False,
     debug_logging: bool | None = None,
     internal_share_use_disk_root: bool | None = None,
@@ -2566,6 +2577,7 @@ def render_flash_runtime_config(
     fruit_metadata_netatalk: bool | None = None,
     vfs_aio_fork_enabled: bool | None = None,
     ata_idle_seconds: str | int | None = None,
+    otlp_endpoint: str | None = None,
     diskd_use_volume_attempts: int = DEFAULT_DISKD_USE_VOLUME_ATTEMPTS,
 ) -> str:
     """The device's /mnt/Flash/tcapsulesmb.conf. Each managed setting is the
@@ -2584,12 +2596,13 @@ def render_flash_runtime_config(
         vfs_aio_fork_enabled=vfs_aio_fork_enabled,
         ata_idle_seconds=ata_idle_seconds,
         rsync_enabled=rsync_enabled,
+        otlp_endpoint=otlp_endpoint,
     ))
     values: list[tuple[str, str | int]] = [
         ("TC_DEPLOY_RELEASE_TAG", RELEASE_TAG),
         ("TC_DEPLOY_CLI_VERSION_CODE", CLI_VERSION_CODE),
         *payload.items(),
-        ("TELEMETRY", "true" if telemetry_enabled else "false"),
+        ("TELEMETRY", "false"),
         *((key, managed[key]) for key in (
             "INTERNAL_SHARE_USE_DISK_ROOT",
             "SMB_BROWSE_COMPATIBILITY",
@@ -2607,6 +2620,11 @@ def render_flash_runtime_config(
         ("SMBD_DEBUG_LOGGING", managed["SMBD_DEBUG_LOGGING"]),
         ("MDNS_DEBUG_LOGGING", managed["MDNS_DEBUG_LOGGING"]),
     ]
+    if managed["OTLP_ENDPOINT"]:
+        values += [
+            ("OTLP_ENDPOINT", managed["OTLP_ENDPOINT"]),
+            ("OTLP_INSTANCE_ID", config.get("TC_CONFIGURE_ID", "")),
+        ]
     return "\n".join(_render_flash_config_assignment(key, value) for key, value in values) + "\n"
 
 

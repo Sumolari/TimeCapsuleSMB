@@ -149,6 +149,7 @@ class ConfigureFlowRequest:
     vfs_aio_fork_enabled: bool | None = None
     debug_logging: bool | None = None
     ata_idle_seconds: object | None = None
+    otlp_endpoint: str | None = None
     probe: Callable[[SshConnection], ProbedDeviceState] | None = None
     write_env: Callable[[Path, Mapping[str, str]], None] | None = None
 
@@ -396,6 +397,7 @@ def run_configure_flow(
         vfs_aio_fork_enabled=request.vfs_aio_fork_enabled,
         debug_logging=request.debug_logging,
         ata_idle_seconds=request.ata_idle_seconds,
+        otlp_endpoint=request.otlp_endpoint,
     )
 
     callbacks.stage("ssh_probe")
@@ -662,6 +664,7 @@ def build_configure_env_values(
     vfs_aio_fork_enabled: bool | None = None,
     debug_logging: bool | None = None,
     ata_idle_seconds: object | None = None,
+    otlp_endpoint: str | None = None,
 ) -> dict[str, str]:
     values = build_managed_config_env_values(
         existing,
@@ -676,6 +679,7 @@ def build_configure_env_values(
         vfs_aio_fork_enabled=vfs_aio_fork_enabled,
         debug_logging=debug_logging,
         ata_idle_seconds=ata_idle_seconds,
+        otlp_endpoint=otlp_endpoint,
     )
     values.update({
         "TC_HOST": host,
@@ -700,6 +704,7 @@ def build_managed_config_env_values(
     vfs_aio_fork_enabled: bool | None = None,
     debug_logging: bool | None = None,
     ata_idle_seconds: object | None = None,
+    otlp_endpoint: str | None = None,
 ) -> dict[str, str]:
     """Apply profile-managed settings without changing device identity or credentials."""
     smb = effective_smb_security(
@@ -752,6 +757,9 @@ def build_managed_config_env_values(
             )
             if ata_idle_seconds is None
             else _ata_idle_config_value(ata_idle_seconds)
+        ),
+        "TC_OTLP_ENDPOINT": (
+            existing.get("TC_OTLP_ENDPOINT", DEFAULTS["TC_OTLP_ENDPOINT"]) if otlp_endpoint is None else otlp_endpoint
         ),
     })
     return values

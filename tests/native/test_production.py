@@ -17,7 +17,8 @@ def test_production_service_rejects_fixtures_and_keeps_role_entrypoints(tmp_path
         return subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=10)
 
     assert run("discovery", "--help").returncode == 0
-    assert run("telemetry", "--version").returncode == 0
+    assert run("telemetry", "--print-metrics").returncode == 0
+    assert run("telemetry", "--once").returncode == 2
     assert run("--retain-policy").returncode == 3
 
     rejected = run("--print-link-plan", "--facts-file", str(tmp_path / "missing"))

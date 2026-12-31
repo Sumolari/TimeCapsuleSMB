@@ -1,4 +1,4 @@
-"""telemetry/http.c and dns.c: the fork-free heartbeat client, against real
+"""telemetry/http.c and dns.c: the fork-free OTLP client, against real
 HTTP and DNS servers on loopback (both families)."""
 import contextlib
 import os
@@ -107,6 +107,8 @@ def responder(state):
                     "slow_ok": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
                     "status404": b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno",
                     "status500": b"HTTP/1.1 500 Error\r\nContent-Length: 2\r\n\r\nno",
+                    "status503": b"HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\n\r\nno",
+                    "status429": b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 2\r\n\r\nno",
                     "redirect": b"HTTP/1.1 302 Found\r\nLocation: /x\r\nContent-Length: 0\r\n\r\n",
                     "big": b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + b"x" * 100,
                     "big_close": b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * 100,
@@ -471,7 +473,7 @@ def rig(tmp_path_factory):
         # dns_retrans_ms None keeps the device's value (dns.h).
         retrans = () if dns_retrans_ms is None else (f"-DTC_DNS_RETRANS_MS={dns_retrans_ms}",)
         compile_modules(path, ("native/telemetry/http.c", "native/telemetry/dns.c", "native/telemetry/errclass.c",
-                               "native/telemetry/entropy.c", "native/common/testhook.c", "native/vendor/sha512.c"),
+                               "native/service/entropy.c", "native/common/testhook.c", "native/vendor/sha512.c"),
                         flags=("-I", str(native / "telemetry"), "-I", str(native / "common"), "-I", str(native),
                                f"-DTC_HTTP_DEADLINE_MS={deadline_ms}", f"-DTC_HTTP_CONNECT_MS={connect_ms}",
                                f"-DTC_HTTP_ADDRESS_MS={ADDRESS_MS}", *retrans, f"-DTC_DNS_PORT={dns4.port}",
@@ -519,29 +521,29 @@ def http(rig):
     return rig, run
 
 
-def test_post_sends_the_heartbeat_request(http):
+def test_post_sends_an_otlp_json_request(http):
     rig, run = http
-    outcome, _ = run("post", f"http://127.0.0.1:{rig['port']}/v1/router-heartbeats")
+    outcome, _ = run("post", f"http://127.0.0.1:{rig['port']}/v1/metrics")
     assert outcome == "ok"
     request = rig["state"]["requests"][0]
-    assert request["line"] == "POST /v1/router-heartbeats HTTP/1.0"
+    assert request["line"] == "POST /v1/metrics HTTP/1.0"
     assert request["headers"]["host"] == f"127.0.0.1:{rig['port']}"
-    assert request["headers"]["authorization"].startswith("Bearer ")
+    assert "authorization" not in request["headers"]
     assert request["headers"]["content-type"] == "application/json"
     assert request["headers"]["connection"] == "close"
-    version = re.search(r'#define HEARTBEAT_AGENT_VERSION "(\w+)"', (ROOT / "build/native/telemetry/telemetry.h").read_text())[1]
-    assert request["headers"]["user-agent"] == f"timecapsulesmb-telemetry/{version}"
+    assert request["headers"]["user-agent"] == "timecapsulesmb"
     assert request["body"] == b"{}"
 
 
-@pytest.mark.parametrize("mode", ["status404", "status500", "redirect", "garbage"])
-def test_a_complete_head_with_another_status_fails(http, mode):
-    # http.c's response table: blank line, any other status line (SERVER,
-    # answered). garbage is no status line at all.
+@pytest.mark.parametrize("mode,expected", [("status404", "rejected"), ("status500", "rejected"), ("status503", "server"),
+                                          ("status429", "server"), ("redirect", "rejected"), ("garbage", "server")])
+def test_a_complete_head_with_another_status_fails(http, mode, expected):
+    # http.c's response table: OTLP retries only some statuses
+    # (server); any other is final (rejected). garbage is no status line.
     rig, run = http
     rig["state"]["mode"] = mode
-    outcome, _ = run("post", f"http://127.0.0.1:{rig['port']}/v1/router-heartbeats")
-    assert outcome == "fail server"
+    outcome, _ = run("post", f"http://127.0.0.1:{rig['port']}/v1/metrics")
+    assert outcome == f"fail {expected}"
 
 
 @pytest.mark.parametrize("mode", ["ok", "big", "big_close", "short", "chunked", "long", "long_split",
@@ -562,7 +564,7 @@ def test_a_close_with_no_answer_at_all_is_a_network_failure(http):
     # Response table: close, no byte.
     rig, run = http
     rig["state"]["mode"] = "early_close"
-    outcome, _ = run("post", f"http://127.0.0.1:{rig['port']}/v1/router-heartbeats")
+    outcome, _ = run("post", f"http://127.0.0.1:{rig['port']}/v1/metrics")
     assert outcome == "fail network"
 
 
@@ -577,7 +579,7 @@ def test_a_status_is_read_as_three_digits(http):
 def test_a_silent_server_fails_at_the_deadline(http):
     rig, run = http
     rig["state"]["mode"] = "silent"
-    outcome, elapsed = run("post", f"http://127.0.0.1:{rig['port']}/v1/router-heartbeats")
+    outcome, elapsed = run("post", f"http://127.0.0.1:{rig['port']}/v1/metrics")
     assert outcome == "fail network"
     # The production budget, not the server's longer silence (2 s more).
     assert DEADLINE_MS - 100 <= elapsed < DEADLINE_MS + 1500
@@ -586,7 +588,7 @@ def test_a_silent_server_fails_at_the_deadline(http):
 def test_wall_clock_steps_do_not_touch_the_deadline(http):
     rig, run = http
     rig["state"]["mode"] = "slow_ok"
-    outcome, _ = run("step", f"http://127.0.0.1:{rig['port']}/v1/router-heartbeats")
+    outcome, _ = run("step", f"http://127.0.0.1:{rig['port']}/v1/metrics")
     assert outcome == "ok"
 
 
@@ -607,7 +609,7 @@ def test_a_refused_port_fails_promptly(http):
 
 def test_names_resolve_through_resolv_conf(http):
     rig, run = http
-    outcome, _ = run("post", f"http://v4only.test:{rig['port']}/v1/router-heartbeats")
+    outcome, _ = run("post", f"http://v4only.test:{rig['port']}/v1/metrics")
     assert outcome == "ok"
     assert rig["state"]["requests"][0]["headers"]["host"] == f"v4only.test:{rig['port']}"
     # One A and one AAAA question.
@@ -1564,7 +1566,7 @@ def dual(http):
                 sockets.extend(fill_listen_queue(sock))
             else:
                 stops.append(serve(sock, behavior, log))
-        return run("post", f"http://svc.test:{port}/v1/router-heartbeats", binary="wide_binary")
+        return run("post", f"http://svc.test:{port}/v1/metrics", binary="wide_binary")
     with held_refusing_ports(1) as [port]:
         yield setup, logs
         for stop in stops:
@@ -1581,7 +1583,7 @@ def test_an_unanswered_ipv6_connect_falls_back_to_ipv4(dual):
     setup, logs = dual
     outcome, elapsed = setup("blackhole", "ok")
     assert outcome == "ok"
-    assert logs["v4"] == [("POST /v1/router-heartbeats HTTP/1.0", b"{}")]
+    assert logs["v4"] == [("POST /v1/metrics HTTP/1.0", b"{}")]
     # The connect limit, not the per-address one.
     assert CONNECT_MS - 100 <= elapsed < ADDRESS_MS - 100
 
@@ -1593,8 +1595,8 @@ def test_an_ipv6_server_that_stalls_after_connecting_falls_back_to_ipv4(dual):
     setup, logs = dual
     outcome, elapsed = setup("stall", "ok")
     assert outcome == "ok"
-    assert logs["v6"] == [("POST /v1/router-heartbeats HTTP/1.0", b"{}")]
-    assert logs["v4"] == [("POST /v1/router-heartbeats HTTP/1.0", b"{}")]
+    assert logs["v6"] == [("POST /v1/metrics HTTP/1.0", b"{}")]
+    assert logs["v4"] == [("POST /v1/metrics HTTP/1.0", b"{}")]
     assert ADDRESS_MS - 100 <= elapsed < ADDRESS_MS + 1500
 
 
@@ -1604,7 +1606,7 @@ def test_an_ipv6_reset_mid_request_falls_back_to_ipv4(dual):
     outcome, elapsed = setup("reset", "ok")
     # At once, not at the end of the per-address limit.
     assert outcome == "ok" and elapsed < ADDRESS_MS - 100
-    assert logs["v6"] and logs["v4"] == [("POST /v1/router-heartbeats HTTP/1.0", b"{}")]
+    assert logs["v6"] and logs["v4"] == [("POST /v1/metrics HTTP/1.0", b"{}")]
 
 
 @pytestmark_ipv6
@@ -1620,7 +1622,7 @@ def test_a_complete_error_answer_is_not_retried_on_ipv4(dual):
     # Response table: blank line, any other status line (answered).
     setup, logs = dual
     outcome, _ = setup("status500", "ok")
-    assert outcome == "fail server"
+    assert outcome == "fail rejected"
     assert len(logs["v6"]) == 1 and logs["v4"] == []
 
 
@@ -1670,7 +1672,7 @@ def test_a_stalled_ipv6_path_reaches_ipv4_through_the_kept_address(script):
     with held_refusing_ports(1) as [port], contextlib.ExitStack() as stack:
         stack.callback(serve(held_listener(socket.AF_INET6, port), "stall", logs["v6"]))
         stack.callback(serve(held_listener(socket.AF_INET, port), "ok", logs["v4"]))
-        url = f"http://v4only.test:{port}/v1/router-heartbeats"
+        url = f"http://v4only.test:{port}/v1/metrics"
         post = start("wide_binary")
         assert post(f"post {url}").startswith("ok ")
         assert post("advance 301") == "ok"
@@ -1679,7 +1681,7 @@ def test_a_stalled_ipv6_path_reaches_ipv4_through_the_kept_address(script):
         outcome, elapsed = post(f"post {url}").split(" elapsed_ms=")
     assert outcome == "ok"
     assert ADDRESS_MS - 100 <= int(elapsed) < ADDRESS_MS + 1500
-    request = ("POST /v1/router-heartbeats HTTP/1.0", b"{}")
+    request = ("POST /v1/metrics HTTP/1.0", b"{}")
     assert logs["v6"] == [request] and logs["v4"] == [request, request]
 
 

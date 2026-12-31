@@ -2,7 +2,7 @@
 #define TC_TELEMETRY_DNS_H
 #include "../common/platform.h"
 
-/* A small DNS client for the telemetry host, so a heartbeat needs no fork.
+/* A small DNS client for the telemetry host, so an export needs no fork.
  *
  * libc's getaddrinfo() would add about 250 KB (nsswitch, the full resolver)
  * to the static service image on /mnt/Flash; this reads the nameservers
@@ -10,7 +10,7 @@
  * UDP, following CNAMEs. A numeric address skips DNS. An answer with a clean
  * A reply is kept in this process's memory for the shortest TTL among its
  * addresses and CNAMEs (60 s to a day) and reused for up to a week if a
- * later lookup gets no answer, so a heartbeat during a DNS outage still
+ * later lookup gets no answer, so an export during a DNS outage still
  * finds the server. An answer without a clean A reply is used once, not
  * kept, and followed by the IPv4 addresses of the kept answer, up to a week
  * old. NXDOMAIN for A with no AAAA record, or no record of either type,

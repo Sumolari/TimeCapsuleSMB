@@ -158,7 +158,6 @@ class ServiceBuildWrapperTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             args = gcc_args.read_text().splitlines()
             self.assertNotIn(f"--sysroot={root / 'out' / 'obj' / 'destdir.evbarm'}", args)
-            self.assertIn('-DTC_TELEMETRY_LANE="4le"', args)
             self.assertIn("SDK_FAMILY=netbsd4", log.read_text())
 
     def test_netbsd4be_uses_big_endian_lane_without_sysroot(self) -> None:
@@ -172,7 +171,6 @@ class ServiceBuildWrapperTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             args = gcc_args.read_text().splitlines()
             self.assertNotIn(f"--sysroot={root / 'out' / 'obj' / 'destdir.evbarm'}", args)
-            self.assertIn('-DTC_TELEMETRY_LANE="4be"', args)
             self.assertIn("TRIPLE=armeb--netbsdelf", log.read_text())
 
 

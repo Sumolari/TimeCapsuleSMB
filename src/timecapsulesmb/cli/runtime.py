@@ -10,7 +10,7 @@ from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from typing import Callable, Iterator, Optional, TextIO
 
-from timecapsulesmb.core.config import ConfigError
+from timecapsulesmb.core.config import ConfigError, validate_otlp_endpoint
 from timecapsulesmb.core.redaction import redact_sensitive_fields
 from timecapsulesmb.device.compat import (
     DeviceCompatibility,
@@ -198,6 +198,30 @@ def add_boolean_override_arguments(
     for flags, const in ((hidden_positive_flags, True), (hidden_negative_flags, False)):
         if flags:
             group.add_argument(*flags, dest=dest, action="store_const", const=const, help=argparse.SUPPRESS)
+
+
+def _otlp_endpoint_arg(value: str) -> str:
+    error = validate_otlp_endpoint(value, "the endpoint") if value else "must not be empty; use --no-otlp"
+    if error:
+        raise argparse.ArgumentTypeError(error)
+    return value
+
+
+def add_otlp_arguments(parser: argparse.ArgumentParser, *, scope: str) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--otlp-endpoint",
+        type=_otlp_endpoint_arg,
+        metavar="URL",
+        help=f"Send device telemetry to this OpenTelemetry collector, for example http://192.168.1.10:4318 ({scope})",
+    )
+    group.add_argument(
+        "--no-otlp",
+        dest="otlp_endpoint",
+        action="store_const",
+        const="",
+        help=f"Send no device telemetry, which is the default ({scope})",
+    )
 
 
 def json_text(data: object) -> str:
