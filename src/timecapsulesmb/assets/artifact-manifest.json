@@ -38,7 +38,7 @@
     },
     "service": {
       "path": "bin/service/service",
-      "sha256": "8f4d512c2cffd64e2b4f3bd42e83988dae9bca5187c7419b33fa08e3eeb3bb31"
+      "sha256": "535b0a10483b318903ec0fb64718990ebc23820192132abd1cad27a963ae6d69"
     },
     "service-netbsd4le": {
       "path": "bin/service-netbsd4le/service",
@@ -46,7 +46,7 @@
     },
     "service-netbsd4be": {
       "path": "bin/service-netbsd4be/service",
-      "sha256": "a5dca4d7675fa3a18448d050946d81ca40cc5112bc6a24385142978c7d01f682"
+      "sha256": "2161949ec706f0adcfae47cf1bbeab59a1910e607d9d56f60559de3e6cb61873"
     }
   }
 }
