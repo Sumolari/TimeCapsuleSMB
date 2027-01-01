@@ -25,6 +25,21 @@ class CliDoctorTests(CliTestCase):
         self.assertIn("doctor found one or more fatal problems", output.getvalue())
         self.assertIn("Doctor failures:", self._telemetry_client.emit.call_args_list[-1].kwargs["error"] if self._telemetry_client.emit.call_args_list else "")
 
+    def test_doctor_suggests_fsck_for_the_device_it_checked(self) -> None:
+        for argv, expected in (
+            ([], ".venv/bin/tcapsule fsck\n"),
+            (["--config", ".env.local-2tb"], ".venv/bin/tcapsule fsck --config .env.local-2tb\n"),
+        ):
+            for fatal in (False, True):
+                with self.subTest(argv=argv, fatal=fatal):
+                    output = io.StringIO()
+                    result = doctor.CheckResult("FAIL" if fatal else "PASS", "check")
+                    with mock.patch("timecapsulesmb.cli.doctor.load_env_config", return_value=self.make_app_config({})):
+                        with mock.patch("timecapsulesmb.cli.doctor.run_doctor_checks", return_value=([result], fatal)):
+                            with redirect_stdout(output):
+                                doctor.main(argv)
+                    self.assertIn(expected, output.getvalue())
+
     def _run_with_startup_wait(self, argv: list[str]) -> tuple[str, list[str]]:
         def fake_run_doctor_checks(*_args, **kwargs):
             kwargs["on_stage"]("wait_for_device_startup", "device services started 42s ago; waiting up to 138s")

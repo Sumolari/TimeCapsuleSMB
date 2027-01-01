@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from pathlib import Path
 from typing import Optional
 
 from timecapsulesmb.checks.doctor import run_doctor_checks
@@ -68,13 +69,13 @@ def print_section_summary(fields: dict[str, object]) -> None:
     ) + f"   Overall: {section_status_text(fields['doctor_status'])}")
 
 
-def print_followup_help() -> None:
+def print_followup_help(config: Path | None) -> None:
     print("")
     print("Some troubleshooting tips:")
     print("- (To remove old Apple devices entries from mDNS cache) try running:")
     print("    sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder")
     print("- (If you have disk corruption issues, or error 22) then try running:")
-    print(f"    {tcapsule_command('fsck')}")
+    print(f"    {tcapsule_command('fsck', config=config)}")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -152,7 +153,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print_section_summary(finished)
         if fatal:
             print("\nSummary: doctor found one or more fatal problems.")
-            print_followup_help()
+            print_followup_help(args.config)
             error = build_doctor_error(results, command_context.debug_fields)
             if error:
                 command_context.set_error(error)
@@ -160,7 +161,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 1
 
         print("\nSummary: doctor checks passed.")
-        print_followup_help()
+        print_followup_help(args.config)
         command_context.succeed()
         return 0
     return 1
