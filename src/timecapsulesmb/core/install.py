@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shlex
 import sys
+from pathlib import Path
 
 # `brew upgrade tcapsule` alone fetches the tap only when Homebrew last
 # updated over a day ago, so it can miss a release that is already there.
@@ -34,8 +35,11 @@ def this_computer(platform: str | None = None, *, capitalized: bool = False) -> 
     return name[0].upper() + name[1:] if capitalized else name
 
 
-def tcapsule_command(*args: str) -> str:
-    """The command a person types to run tcapsule with `args`."""
+def tcapsule_command(*args: str, config: Path | None = None) -> str:
+    """The command a person types to run tcapsule with `args`, for the device in
+    `config` when this run got one from `--config`."""
+    if config is not None:
+        args = (*args, "--config", str(config))
     program = "tcapsule" if installed_with_homebrew() else ".venv/bin/tcapsule"
     return shlex.join([program, *args]) if args else f"{program} <command>"
 

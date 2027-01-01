@@ -56,6 +56,14 @@ class InstallKindTests(unittest.TestCase):
             self.assertEqual(tcapsule_command(), ".venv/bin/tcapsule <command>")
             self.assertEqual(reinstall_command(), "./tcapsule bootstrap")
 
+    def test_a_command_keeps_the_config_of_this_run(self) -> None:
+        with checkout():
+            self.assertEqual(
+                tcapsule_command("deploy", config=Path(".env.local-2tb")),
+                ".venv/bin/tcapsule deploy --config .env.local-2tb",
+            )
+            self.assertEqual(tcapsule_command("deploy", config=None), ".venv/bin/tcapsule deploy")
+
     def test_commands_for_homebrew(self) -> None:
         with homebrew():
             self.assertEqual(tcapsule_command("deploy"), "tcapsule deploy")
