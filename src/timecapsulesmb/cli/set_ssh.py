@@ -82,7 +82,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         try:
             command_context.require_valid_config(profile="set_ssh_status" if args.status else "set_ssh")
         except ConfigError as exc:
-            message = str(exc) or f"Missing {config.path} settings. Run '{tcapsule_command('configure')}' first."
+            message = str(exc) or f"Missing {config.path} settings. Run '{tcapsule_command('configure', config=args.config)}' first."
             command_context.update_fields(set_ssh_action="missing_config")
             print(message)
             command_context.fail_with_error(message)
