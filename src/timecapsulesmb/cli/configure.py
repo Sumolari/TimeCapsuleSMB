@@ -711,7 +711,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"\nReview the .env file configuration: wrote {env_path}")
             print("Next steps:")
             print("- Deploy this configuration to your Time Capsule/Airport Extreme device, run:")
-            print(f"    {tcapsule_command('deploy')}")
+            print(f"    {tcapsule_command('deploy', config=args.config)}")
         command_context.succeed()
         return 0
     return 1

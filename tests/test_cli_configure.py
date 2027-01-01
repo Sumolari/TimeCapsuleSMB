@@ -368,6 +368,7 @@ class CliConfigureTests(CliTestCase):
         self.assertEqual(result.mocks.write_env_file.call_args.args[0], env_path.resolve())
         self.assertIn(f"Writing {env_path.resolve()}", result.text)
         self.assertIn(f"Review the .env file configuration: wrote {env_path.resolve()}", result.text)
+        self.assertIn(f"    .venv/bin/tcapsule deploy --config {env_path}\n", result.text)
 
     def test_configure_hidden_internal_share_use_disk_root_arg_writes_true(self) -> None:
         prompt_values = iter([
