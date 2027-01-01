@@ -53,3 +53,7 @@ coverage.xml
 .env.backup*
 .bootstrap
 .version-check-cache.json
+
+# direnv
+.direnv/
+.envrc.local

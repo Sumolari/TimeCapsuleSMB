@@ -766,6 +766,9 @@ Run `./build/service.sh`, `./build/serviceoldle.sh`, and
 `make -C build service-all`. These commands build only the unified service and
 never download or rebuild a toolchain.
 
+Alternatively, `tc-vm build` does this, and the steps below, in a VM on your
+computer: [`build/vm/README.md`](../vm/README.md).
+
 After copying stripped outputs back, wait five seconds and refresh the artifact
 manifest hashes. All three service artifacts must be static ARM ELF executables
 with the correct byte order and NetBSD note.

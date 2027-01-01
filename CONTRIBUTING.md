@@ -56,6 +56,8 @@ The macOS app translates helper results through a summary key, never by matching
 
 Changes under `build/` may require rebuilding the affected artifact on the NetBSD VM before the work is complete. Do not rebuild the NetBSD toolchains unless that is explicitly required; they are already prebuilt and take hours to recreate.
 
+Without that VM, `tc-vm build` creates one on your computer, builds the programs, and installs them with their checksums: [build/vm/README.md](build/vm/README.md).
+
 If you change Samba source patches or build scripts, add a short explanatory comment for non-obvious compatibility work. The target devices are old and constrained, so future readers need to know whether a line is working around NetBSD 4, NetBSD 6, static linking, missing pthread support, ramdisk limits, or tiny userspace constraints.
 
 Checked-in binaries under `bin/` are used directly by deploy flows. If a binary changes, update the artifact manifest and run the artifact tests:
